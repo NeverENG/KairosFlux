@@ -16,9 +16,10 @@ import (
 // 扫描取出所有尾段——这就是"BTree 前缀扫描"在本包里的具体落地：LSM/存储层
 // 本来就按键的字典序排列，[prefix, prefix+0xFF) 范围扫描等价于对一棵有序
 // 索引（B树/LSM 皆可）做前缀查找，不需要专门的图数据库邻接表结构。
-func evidenceFactorPrefix(factor string) string { return "evidence:factor:" + factor + ":" }
+// FactorEvidencePrefix returns the key prefix for direct factor-to-experiment links.
+func FactorEvidencePrefix(factor string) string { return "evidence:factor:" + factor + ":" }
 func evidenceFactorKey(factor, experimentFingerprint string) string {
-	return evidenceFactorPrefix(factor) + experimentFingerprint
+	return FactorEvidencePrefix(factor) + experimentFingerprint
 }
 
 func evidenceExperimentPrefix(experimentFingerprint string) string {
@@ -202,7 +203,7 @@ func prefixTargets(rw ReadWriter, prefix string, asOfNanos int64) ([]string, err
 func QueryEvidenceChain(rw ReadWriter, factor string, asOfNanos int64) (EvidenceChain, error) {
 	chain := EvidenceChain{Factor: factor}
 
-	experimentFPs, err := prefixTargets(rw, evidenceFactorPrefix(factor), asOfNanos)
+	experimentFPs, err := prefixTargets(rw, FactorEvidencePrefix(factor), asOfNanos)
 	if err != nil {
 		return EvidenceChain{}, fmt.Errorf("查 factor->experiment 边失败: %w", err)
 	}
