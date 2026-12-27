@@ -21,6 +21,8 @@ func (ss *SSTable) publishMetas() {
 
 // LoadSSTableMetaList 从磁盘恢复元数据。
 func (ss *SSTable) LoadSSTableMetaList() {
+	ss.l0Mu.Lock()
+	defer ss.l0Mu.Unlock()
 	dir := ss.dir
 
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
@@ -37,6 +39,7 @@ func (ss *SSTable) LoadSSTableMetaList() {
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool {
 		return e.IsDir() || filepath.Ext(e.Name()) != ".sst"
 	})
+	ss.observeTableNames(entries)
 	// 固定分片同时限制打开的文件和过滤器预算。每片独占恢复缓冲，
 	// 写回原目录位置；全部完成后才排序、发布，完成顺序不影响可见性。
 	metas := make([]*SSTableMeta, len(entries))
@@ -200,4 +203,14 @@ func (ss *SSTable) addMerged(meta, newest *SSTableMeta, retire []*SSTableMeta) {
 		ss.metas = slices.DeleteFunc(ss.metas, func(m *SSTableMeta) bool { return removed[m] })
 	}
 	ss.publishMetas()
+}
+
+// Include merged frontiers and even files that cannot currently be decoded.
+// A clock rollback must never let a new flush reuse an existing name.
+func (ss *SSTable) observeTableNames(entries []os.DirEntry) {
+	for _, e := range entries {
+		if !e.IsDir() && filepath.Ext(e.Name()) == ".sst" {
+			ss.lastL0 = max(ss.lastL0, parseCreateTsFromName(e.Name()))
+		}
+	}
 }

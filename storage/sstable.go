@@ -57,6 +57,10 @@ type SSTable struct {
 	// 避免与（测试中）并发修改全局配置形成数据竞争。
 	dir string
 
+	// L0 的发布顺序必须与重启按文件名恢复的顺序一致。
+	l0Mu   sync.Mutex
+	lastL0 int64
+
 	// metas 是元数据主副本，仅在持 mu 时修改；每次修改后即时发布一份不可变快照到 snapshot。
 	// 读路径（每次点查都要遍历元数据）从 snapshot 无锁读取，避免逐次加锁与整表拷贝。
 	// 写侧为 copy-on-write：变更频率为 flush / compaction 级，远低于读。

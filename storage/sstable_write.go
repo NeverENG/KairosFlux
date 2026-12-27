@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -73,11 +74,25 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	}
 
 	// L0：memtable flush 落到 level 0；level 编进文件名以便重启恢复。
-	filename := fmt.Sprintf("sstable_L0_%d.sst", time.Now().UnixNano())
+	ss.l0Mu.Lock()
+	defer ss.l0Mu.Unlock()
 	dir := ss.dir
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("create data directory failed: %v", err)
 	}
+	if ss.lastL0 == 0 {
+		// Standalone SSTable writers may skip metadata recovery.
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		ss.observeTableNames(entries)
+	}
+	if ss.lastL0 == math.MaxInt64 {
+		return fmt.Errorf("storage: SSTable sequence exhausted")
+	}
+	ss.lastL0 = max(ss.lastL0+1, time.Now().UnixNano())
+	filename := fmt.Sprintf("sstable_L0_%d.sst", ss.lastL0)
 	fullPath := filepath.Join(dir, filename)
 
 	file, err := createPending(fullPath)
