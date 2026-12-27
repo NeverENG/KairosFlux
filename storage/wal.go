@@ -33,6 +33,15 @@ type walReq struct {
 	key   []byte
 	value []byte
 	done  chan error
+	order *walOrder
+}
+
+// walOrder 只保留物理键和相邻发布者的信号，后继不持有前驱的值。
+// 只有同键发布发生重叠时才需要分配通知通道。
+type walOrder struct {
+	key      string
+	previous <-chan struct{}
+	next     chan struct{}
 }
 
 // WALRecord 一条完整 WAL 记录，供 Rewrite 批量重建 WAL 内容时使用。
@@ -66,6 +75,10 @@ type WAL struct {
 	done      chan struct{} // flushLoop 退出后关闭
 	once      sync.Once
 	closeErr  error
+
+	// 仅记录还在发布的物理键。commit 按日志顺序登记，调用方在锁外应用。
+	publishMu sync.Mutex
+	tails     map[string]*walOrder
 }
 
 // NewWAL 打开（或创建）WAL 文件，以追加模式准备写入，并启动 group commit flushLoop。
@@ -121,14 +134,30 @@ func (w *WAL) Close() error {
 // Append 追加一条记录，返回时该记录已随所在批次一起 fsync 落盘。
 // 删除墓碑用 op=WALOpDelete、value 传 nil。
 func (w *WAL) Append(op uint8, key, value []byte) error {
+	return w.AppendAndApply(op, key, value, nil)
+}
+
+// AppendAndApply 与 Append 共用 group commit。同步成功后由调用者执行 apply，
+// 同一物理键按 WAL 顺序应用，不同键可并发。apply 不能递归等待同键写入。
+// apply 返回错误也不会撤销已持久化的记录。调用者负责与 Rewrite 协调。
+func (w *WAL) AppendAndApply(op uint8, key, value []byte, apply func(uint8, []byte, []byte) error) error {
 	if err := checkRecord(op, key, value); err != nil {
 		return err
 	}
 	req := &walReq{op: op, key: key, value: value, done: make(chan error, 1)}
+	if apply != nil {
+		req.order = &walOrder{key: string(key)}
+	}
 	select {
 	case w.reqCh <- req:
-		// Once admitted, only the commit result can settle this request.
-		return <-req.done
+		if err := <-req.done; err != nil || apply == nil {
+			return err
+		}
+		if req.order.previous != nil {
+			<-req.order.previous
+		}
+		defer w.finishApply(req.order)
+		return apply(op, key, value)
 	case <-w.closeCh:
 		return os.ErrClosed
 	}
@@ -207,8 +236,35 @@ func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 		err = w.file.Sync()
 	}
 	for _, r := range batch {
+		// 在唤醒调用者之前连接同键前驱，覆盖批内与跨批写入。
+		if err == nil && r.order != nil {
+			w.linkApply(r.order)
+		}
 		r.done <- err
 	}
+}
+
+func (w *WAL) linkApply(order *walOrder) {
+	w.publishMu.Lock()
+	defer w.publishMu.Unlock()
+	if w.tails == nil {
+		w.tails = make(map[string]*walOrder)
+	}
+	if prev := w.tails[order.key]; prev != nil {
+		prev.next = make(chan struct{})
+		order.previous = prev.next
+	}
+	w.tails[order.key] = order
+}
+
+func (w *WAL) finishApply(order *walOrder) {
+	w.publishMu.Lock()
+	if order.next == nil {
+		delete(w.tails, order.key)
+	} else {
+		close(order.next)
+	}
+	w.publishMu.Unlock()
 }
 
 // doRewrite 通过"临时文件 + 原子 rename"把 WAL 内容整体替换为 records。
