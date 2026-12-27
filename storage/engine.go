@@ -154,17 +154,67 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 //
 // fn 内若需在调用返回后继续持有 key/value，应自行拷贝。
 func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
+	if err := m.scanRange(start, end, fn, true); err != nil {
+		slog.Error("scan failed", "error", err)
+	}
+}
+
+// ScanRangeChecked 逐行返回与 ScanRange 相同的视图。调用者若需要完整
+// 结果，应在成功后发布，遇到读取错误须丢弃此前收到的前缀。
+// 回调主动停止视为成功，仅保证已消费的范围。
+func (m *Engine) ScanRangeChecked(start, end []byte, fn func(key, value []byte) bool) error {
+	return m.scanRange(start, end, fn, false)
+}
+
+func (m *Engine) scanRange(start, end []byte, fn func(key, value []byte) bool, bestEffort bool) error {
+	sources, err := m.pinScan(start, end, bestEffort)
+	if err != nil || len(sources) == 0 {
+		return err
+	}
+	mi, err := newMergeIterator(sources)
+	defer mi.Close()
+	if err != nil {
+		return err
+	}
+	for mi.Next() {
+		if mi.Value() != nil && !fn(mi.Key(), mi.Value()) {
+			return nil
+		}
+	}
+	return mi.Err()
+}
+
+// 兼容扫描允许略过独立故障表，但它不能遮盖任何更老的表，
+// 否则可能复活旧版本或已撤回的画像。未知上界按无穷大处理。
+func overlapsOlder(meta *SSTableMeta, older []*SSTableMeta) bool {
+	for _, prev := range older {
+		if prev.MaxKeyKnown && bytes.Compare(prev.MaxKey, meta.MinKey) < 0 {
+			continue
+		}
+		if meta.MaxKeyKnown && bytes.Compare(meta.MaxKey, prev.MinKey) < 0 {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (m *Engine) pinScan(start, end []byte, bestEffort bool) ([]entryIterator, error) {
 	// 锁内：拷出两张内存表在范围内的条目。
 	m.mu.RLock()
 	activeEntries := collectRange(m.active, start, end)
 	dirtyEntries := collectRange(m.dirty, start, end)
+	// 在同一视图内取得文件引用。只在构造迭代器时固定元数据，
+	// 合并与回调均在锁外运行。
+	m.sst.mu.RLock()
 	m.mu.RUnlock()
+	defer m.sst.mu.RUnlock()
 
 	metas := m.sst.Metas() // 不可变快照，按落盘先后升序（最旧在前）
 
 	// 源序即新旧序：srcIdx 越大越新，归并去重时保留它。
 	sources := make([]entryIterator, 0, len(metas)+2)
-	for _, meta := range metas {
+	for i, meta := range metas {
 		// 先按 [MinKey,MaxKey] 排除与扫描区间无交集的文件，避免为它白开一个迭代器。
 		// 对按游标推进的扫描，跳过游标之前的文件，避免文件打开数量随数据规模增长。
 		if meta.MaxKeyKnown && len(start) > 0 && bytes.Compare(meta.MaxKey, start) < 0 {
@@ -175,8 +225,14 @@ func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
 		}
 		it, err := newSSTableIteratorFrom(m.sst, meta, start)
 		if err != nil {
-			slog.Warn("scan: skip unreadable sstable", "file", meta.Filepath, "error", err)
-			continue
+			if bestEffort && !overlapsOlder(meta, metas[:i]) {
+				slog.Warn("scan: skip unreadable SSTable without older overlap", "file", meta.Filepath, "error", err)
+				continue
+			}
+			for _, it := range sources {
+				it.Close()
+			}
+			return nil, fmt.Errorf("scan SSTable %s: %w", meta.Filepath, err)
 		}
 		sources = append(sources, newRangeIterator(it, start, end))
 	}
@@ -186,29 +242,7 @@ func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
 	if len(activeEntries) > 0 {
 		sources = append(sources, newSliceIterator(activeEntries))
 	}
-	if len(sources) == 0 {
-		return
-	}
-
-	mi, err := newMergeIterator(sources)
-	if err != nil {
-		slog.Error("scan: init merge failed", "error", err)
-		_ = mi.Close()
-		return
-	}
-	defer mi.Close()
-
-	for mi.Next() {
-		if mi.Value() == nil {
-			continue // 最新版本是墓碑：该 key 已删除
-		}
-		if !fn(mi.Key(), mi.Value()) {
-			return
-		}
-	}
-	if err := mi.Err(); err != nil {
-		slog.Error("scan: merge iteration failed", "error", err)
-	}
+	return sources, nil
 }
 
 // collectRange 拷出跳表中 [start,end] 内的条目（含墓碑），调用方须持 m.mu。

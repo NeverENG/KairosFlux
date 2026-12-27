@@ -2,9 +2,12 @@ package storage
 
 import (
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -98,5 +101,69 @@ func TestPendingTableInvisibleOnRestart(t *testing.T) {
 	fresh.LoadSSTableMetaList()
 	if len(fresh.Metas()) != 0 {
 		t.Fatal("recovered unfinished table")
+	}
+}
+
+func TestScanRejectsUnreadableShadow(t *testing.T) {
+	e := NewEngine(testOptions(t))
+	defer e.Close()
+	for _, rows := range [][]LogEntry{{entry("k", "stale")}, {tomb("k")}} {
+		if err := e.sst.WriteToSSTable(rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(e.sst.Metas()[1].Filepath, 0); err != nil {
+		t.Fatal(err)
+	}
+	visit := func(k, v []byte) bool { t.Errorf("resurrected %s=%s", k, v); return true }
+	e.ScanRange(nil, nil, visit)
+	if err := e.ScanRangeChecked(nil, nil, visit); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	e.sst.fdMu.RLock()
+	defer e.sst.fdMu.RUnlock()
+	for path, f := range e.sst.fdCache {
+		if atomic.LoadInt32(&f.refs) != 0 {
+			t.Errorf("ref leak: %s", path)
+		}
+	}
+}
+
+func TestCheckedScanReleasesLocksAndReportsLateFailure(t *testing.T) {
+	opts := testOptions(t)
+	opts.MaxCompactionSize = 2
+	e := NewEngine(opts)
+	defer e.Close()
+	for _, rows := range [][]LogEntry{{entry("a", "1"), entry("b", "2"), entry("c", "3")}, {entry("b", "updated")}} {
+		if err := e.sst.WriteToSSTable(rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	err := e.ScanRangeChecked(nil, nil, func(k, v []byte) bool {
+		if len(got) == 0 {
+			e.CompactSSTable(0)
+		}
+		got = append(got, string(v))
+		return true
+	})
+	if err != nil || strings.Join(got, ",") != "1,updated,3" {
+		t.Fatal(got, err)
+	}
+	// Truncate the last value logically while keeping file size and footer intact.
+	path := e.sst.Metas()[0].Filepath
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte{0, 0, 1, 0}, 10+16+5)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	err = e.ScanRangeChecked(nil, nil, func(k, v []byte) bool { count++; return true })
+	if count == 0 || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(count, err)
 	}
 }
