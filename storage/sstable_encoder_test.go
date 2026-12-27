@@ -53,7 +53,7 @@ func TestTableEncoderCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := enc.finish(); err != nil {
+		if _, err := enc.finish(nil); err != nil {
 			t.Fatal(err)
 		}
 		if enc.offset != offset || !bytes.Equal(got.Bytes(), ref.Bytes()) {
@@ -71,7 +71,7 @@ func TestTableEncoderErrors(t *testing.T) {
 				return err
 			}
 		}
-		_, err := enc.finish()
+		_, err := enc.finish(nil)
 		return err
 	}
 	var buf bytes.Buffer

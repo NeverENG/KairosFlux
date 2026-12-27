@@ -358,6 +358,12 @@ func readIndexTail(f *os.File, size int64, recovery *indexRecovery) (*blockIndex
 		entries = append(entries, BlockIndexEntry{LastKey: key, BlockOffset: off})
 	}
 	idx := &blockIndex{entries: entries, dataEnd: start}
+	if count <= stripeBlocks && remaining >= int64(len(inlineMarker))+stripeBytesFor(int(count))+bloomTrailerSize {
+		if magic, err := r.Peek(len(inlineMarker)); err == nil && string(magic) == inlineMarker {
+			idx.termOffset = end - remaining + int64(len(inlineMarker))
+			return idx, nil
+		}
+	}
 	if recovery != nil && r == recovery.reader && int64(r.Buffered()) == remaining {
 		tail, _ := r.Peek(r.Buffered())
 		return idx, recovery.inlineBloom(tail)

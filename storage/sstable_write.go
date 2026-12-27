@@ -58,17 +58,21 @@ func (ss *SSTable) publishTable(file *pendingTable, terms *termWriter, indexStar
 		cache[i] = BlockIndexEntry{LastKey: b.lastKey, BlockOffset: b.blockOffset}
 	}
 	ss.idxMu.Lock()
-	ss.indexCache[path] = &blockIndex{entries: cache, dataEnd: indexStart}
+	idx := &blockIndex{entries: cache, dataEnd: indexStart}
+	if terms != nil {
+		idx.termOffset = terms.inlineOffset
+	}
+	ss.indexCache[path] = idx
 	ss.idxMu.Unlock()
 	ss.cacheBloom(path, pb)
 	return info.Size(), nil
 }
 
 func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
-	return ss.writeTable(entries, nil)
+	return ss.writeTable(entries, nil, false)
 }
 
-func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature) error {
+func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature, pressure bool) error {
 	if len(entries) == 0 {
 		return ErrNoEntries
 	}
@@ -101,7 +105,7 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	}
 	defer file.abort()
 
-	terms := ss.newTerms(fullPath)
+	terms := ss.l0Terms(fullPath, len(entries), pressure)
 	defer terms.abort()
 	enc := newTableEncoder(file, len(entries))
 	for _, entry := range entries {
@@ -110,7 +114,7 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 			return fmt.Errorf("write SSTable row: %w", err)
 		}
 	}
-	pb, err := enc.finish()
+	pb, err := enc.finish(terms)
 	if err != nil {
 		return fmt.Errorf("write SSTable tail failed: %w", err)
 	}
@@ -130,6 +134,9 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	ss.AddMeta(meta)
 	flushBytesWritten.Add(size)
 	flushTablesWritten.Add(1)
+	if terms != nil {
+		flushSidecarBytes.Add(terms.publishedBytes)
+	}
 	return nil
 }
 
@@ -206,8 +213,14 @@ func writeBloomSection(w io.Writer, keys [][]byte) (*PartitionedBloom, error) {
 // EnsureMeta 在新格式文件上算出错误的 MaxKey，[MinKey,MaxKey] 过滤随即跳过整个文件；
 // 而调用方以为落盘成功——Flush 会丢弃内存副本，compaction 会删除源文件。
 func writeTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64) (*PartitionedBloom, error) {
+	return writeIndexedTail(w, blocks, keys, indexStart, nil)
+}
+
+func writeIndexedTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64, terms *termWriter) (*PartitionedBloom, error) {
+	directoryEnd := indexStart
 	// 块索引: [LastKeyLen(4B)][LastKey][BlockOffset(8B)] × N
 	for _, b := range blocks {
+		directoryEnd += 12 + int64(len(b.lastKey))
 		if err := binary.Write(w, binary.BigEndian, uint32(len(b.lastKey))); err != nil {
 			return nil, fmt.Errorf("write block index key length: %w", err)
 		}
@@ -219,6 +232,11 @@ func writeTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64)
 		}
 	}
 
+	if terms != nil && terms.inline {
+		if err := terms.writeInline(w, directoryEnd); err != nil {
+			return nil, fmt.Errorf("write inline terms: %w", err)
+		}
+	}
 	pb, err := writeBloomSection(w, keys)
 	if err != nil {
 		return nil, fmt.Errorf("write bloom section: %w", err)
@@ -317,7 +335,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		slog.Warn("no entries to merge")
 		return nil
 	}
-	pb, err := enc.finish()
+	pb, err := enc.finish(terms)
 	if err != nil {
 		slog.Error("failed to write merged SSTable tail", "error", err)
 		return nil
@@ -340,6 +358,9 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 
 	derived.publish()
 	compactionBytesWritten.Add(size)
+	if terms != nil {
+		compactionSidecarBytes.Add(terms.publishedBytes)
+	}
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", size)
 
 	return newMeta

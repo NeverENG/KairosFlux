@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"hash/crc32"
+	"io"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -68,19 +69,26 @@ func (sl *SkipList) record(key []byte, s signature) {
 const (
 	stripeBlocks = 64
 	termSuffix   = ".terms"
+	inlineMarker = "KFT1"
 )
+
+// Each of 128 columns has one mask per block followed by a CRC.
+func stripeBytesFor(blocks int) int64 { return 128 * (8*int64(blocks) + 4) }
 
 // Each stripe is at most 4096 rows. The last stripe only stores the actual
 // number of blocks. Each column has its own checksum bound to file, projection
 // and offset, so probes never have to read unrelated columns to trust a miss.
 type termWriter struct {
-	p      Projection
-	path   string
-	f      *os.File
-	seed   uint32
-	offset int64
-	rows   int
-	lanes  [128][stripeBlocks]uint64
+	inline         bool
+	inlineOffset   int64
+	publishedBytes int64 // separate file only, inline bytes are already counted in the main table
+	p              Projection
+	path           string
+	f              *os.File
+	seed           uint32
+	offset         int64
+	rows           int
+	lanes          [128][stripeBlocks]uint64
 }
 
 func termSeed(path, revision string) uint32 {
@@ -90,6 +98,15 @@ func termCRC(seed uint32, off int64, data []byte) uint32 {
 	var pos [8]byte
 	binary.LittleEndian.PutUint64(pos[:], uint64(off))
 	return crc32.Update(crc32.Update(seed, crc32.IEEETable, pos[:]), crc32.IEEETable, data)
+}
+
+// A small table needed to release blocked writers can carry its complete
+// stripe in the main file. Larger outputs still stream to a separate file.
+func (ss *SSTable) l0Terms(path string, rows int, pressure bool) *termWriter {
+	if pressure && rows <= stripeBlocks*SSTableBlockSize && ss.projection.enabled() {
+		return &termWriter{p: ss.projection, inline: true, seed: termSeed(path, ss.projection.Revision)}
+	}
+	return ss.newTerms(path)
 }
 
 func (ss *SSTable) newTerms(path string) *termWriter {
@@ -112,7 +129,7 @@ func (w *termWriter) abort() {
 }
 
 func (w *termWriter) observe(k, v []byte, prepared map[string]signature) {
-	if w == nil || w.f == nil {
+	if w == nil || (!w.inline && w.f == nil) {
 		return
 	}
 	sig, ok := prepared[string(k)]
@@ -121,15 +138,12 @@ func (w *termWriter) observe(k, v []byte, prepared map[string]signature) {
 	}
 	sig.columns(func(i int) { w.lanes[i][w.rows/SSTableBlockSize] |= 1 << (w.rows % SSTableBlockSize) })
 	w.rows++
-	if w.rows == stripeBlocks*SSTableBlockSize {
+	if !w.inline && w.rows == stripeBlocks*SSTableBlockSize {
 		w.flush()
 	}
 }
 
-func (w *termWriter) flush() {
-	if w.rows == 0 {
-		return
-	}
+func (w *termWriter) stripe() []byte {
 	n := (w.rows + SSTableBlockSize - 1) / SSTableBlockSize
 	size := n*8 + 4
 	buf := make([]byte, len(w.lanes)*size)
@@ -140,6 +154,25 @@ func (w *termWriter) flush() {
 		}
 		binary.LittleEndian.PutUint32(b[size-4:], termCRC(w.seed, w.offset+int64(i*size), b[:size-4]))
 	}
+	return buf
+}
+
+// The existing block count delimits the directory. Bloom and footer stay
+// at the end so older readers skip the stripe and reproject from rows.
+func (w *termWriter) writeInline(dst io.Writer, offset int64) error {
+	if _, err := io.WriteString(dst, inlineMarker); err != nil {
+		return err
+	}
+	w.inlineOffset = offset + int64(len(inlineMarker))
+	_, err := dst.Write(w.stripe())
+	return err
+}
+
+func (w *termWriter) flush() {
+	if w.rows == 0 {
+		return
+	}
+	buf := w.stripe()
 	if _, err := w.f.Write(buf); err != nil {
 		w.abort()
 		return
@@ -175,6 +208,7 @@ func syncTable(file *pendingTable, w *termWriter) error {
 // publish is called only after syncTable and the main file rename.
 func (w *termWriter) publish() {
 	if w != nil && w.f != nil && os.Rename(w.f.Name(), w.path) == nil {
+		w.publishedBytes = w.offset
 		w.f = nil
 	}
 }

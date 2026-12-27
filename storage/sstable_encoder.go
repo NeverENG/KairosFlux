@@ -62,8 +62,8 @@ func (e *tableEncoder) row(key, value []byte) error {
 
 // The logical data length is the index start even when the last block is
 // still buffered. Never publish either file until the entire tail drains.
-func (e *tableEncoder) finish() (*PartitionedBloom, error) {
-	pb, err := writeTail(e.out, e.blocks, e.keys, e.offset)
+func (e *tableEncoder) finish(terms *termWriter) (*PartitionedBloom, error) {
+	pb, err := writeIndexedTail(e.out, e.blocks, e.keys, e.offset, terms)
 	if err != nil {
 		return nil, err
 	}

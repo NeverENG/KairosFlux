@@ -44,8 +44,9 @@ type BlockIndexEntry struct {
 // 的结束即数据区结束（footer 中的 indexOffset）。缓存 dataEnd 使块长度完全可计算，
 // 从而支持按精确长度单次读取整块，无需变更磁盘格式。
 type blockIndex struct {
-	entries []BlockIndexEntry
-	dataEnd int64
+	termOffset int64 // optional inline column stripe after the block directory
+	entries    []BlockIndexEntry
+	dataEnd    int64
 }
 
 // blockExtent 返回第 i 块在文件中的 [start,end) 字节范围。

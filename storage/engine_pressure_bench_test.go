@@ -117,6 +117,12 @@ func benchmarkProjectedWrites(b *testing.B, budget int64) {
 				b.Fatal("no flush")
 			}
 			b.ReportMetric(1+float64(s.CompactionBytes)/float64(s.FlushBytes), "main-WA")
+			// A stripe can move between main and sidecar files. Include both
+			// layouts before comparing physical write amplification.
+			flushed := s.FlushBytes + flushSidecarBytes.Load()
+			merged := s.CompactionBytes + compactionSidecarBytes.Load()
+			b.ReportMetric(1+float64(merged)/float64(flushed), "indexed-WA")
+			b.ReportMetric(float64(flushed+merged)/float64(len(durations)), "indexed-B/write")
 			reopened := NewEngine(opts)
 			defer reopened.Close()
 			check(reopened)

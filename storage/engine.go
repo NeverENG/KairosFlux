@@ -460,7 +460,7 @@ func (m *Engine) flush(pressureOnly bool) {
 	slog.Debug("flushing memtable", "entries", dirty.size)
 
 	allEntries := collectAllEntry(dirty)
-	err := m.sst.writeTable(allEntries, dirty.terms)
+	err := m.sst.writeTable(allEntries, dirty.terms, pressureOnly)
 	if err != nil {
 		slog.Error("flush error", "error", err)
 		m.StartFlush() // 重试；dirty 保留不丢数据，信用待重试成功后再释放

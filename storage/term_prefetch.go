@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"os"
 	"runtime"
 	"sync"
 )
@@ -87,9 +86,9 @@ func (plan *tableMatches) read(ctx context.Context, t termTable, revision string
 	} else {
 		plan.stripes = plan.stripes[:stripes]
 	}
-	f, _ := os.Open(t.path + termSuffix)
-	if f != nil {
-		defer f.Close()
+	f, owned := t.openTerms()
+	if owned != nil {
+		defer owned.Close()
 	}
 	local := probe{want: want}
 	seed := termSeed(t.path, revision)

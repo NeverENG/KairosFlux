@@ -32,6 +32,20 @@ type termTable struct {
 	index *blockIndex
 }
 
+// Inline columns borrow the already pinned main file. Only the separate
+// sidecar is owned by this probe. Both use stripe-relative CRC offsets.
+func (t termTable) openTerms() (io.ReaderAt, *os.File) {
+	if t.index.termOffset != 0 {
+		size := stripeBytesFor(len(t.index.entries))
+		return io.NewSectionReader(t.file, t.index.termOffset, size), nil
+	}
+	f, err := os.Open(t.path + termSuffix)
+	if err != nil {
+		return nil, nil
+	}
+	return f, f
+}
+
 // Projected writes own immutable key/value bytes. Pin only slice headers
 // and the signature decision, ordered dirty then active for last-write wins.
 type termRow struct {
@@ -299,7 +313,7 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, err
 // Subsequent stripes intersect sparse columns first. This changes only
 // read order: a verified empty intersection remains empty regardless of
 // unread columns, and shadowed keys are handled by scanWithMatches.
-func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) bool {
+func (p *probe) masks(f io.ReaderAt, seed uint32, first int, out []uint64) bool {
 	if first == 0 {
 		p.columns = p.columns[:0]
 		p.want.columns(func(col int) { p.columns = append(p.columns, uint8(col)) })
@@ -372,12 +386,13 @@ func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision strin
 		}
 		return nil
 	}
-	var f *os.File
+	var f io.ReaderAt
 	if p.anchors == nil && len(prepared) == 0 {
-		f, _ = os.Open(t.path + termSuffix)
-	}
-	if f != nil {
-		defer f.Close()
+		var owned *os.File
+		f, owned = t.openTerms()
+		if owned != nil {
+			defer owned.Close()
+		}
 	}
 	seed := termSeed(t.path, revision)
 	blocks := t.index.entries
