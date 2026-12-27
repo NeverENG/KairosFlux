@@ -3,6 +3,7 @@ package storage
 import (
 	"bufio"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,6 +67,13 @@ type WAL struct {
 
 // NewWAL 打开（或创建）WAL 文件，以追加模式准备写入，并启动 group commit flushLoop。
 func NewWAL(path string) (*WAL, error) {
+	return RecoverWAL(path, nil)
+}
+
+// RecoverWAL replays complete records and removes a torn suffix before the
+// first append. The caller must exclusively own the path during recovery.
+// A failed callback aborts opening without truncating the file.
+func RecoverWAL(path string, apply func(uint8, []byte, []byte) error) (*WAL, error) {
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			return nil, err
@@ -73,6 +81,16 @@ func NewWAL(path string) (*WAL, error) {
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, filePerm)
 	if err != nil {
+		return nil, err
+	}
+	valid, size, err := scanWAL(f, apply)
+	if err == nil && valid < size {
+		if err = f.Truncate(valid); err == nil {
+			err = f.Sync()
+		}
+	}
+	if err != nil {
+		f.Close()
 		return nil, err
 	}
 	w := &WAL{
@@ -100,6 +118,9 @@ func (w *WAL) Close() error {
 // Append 追加一条记录，返回时该记录已随所在批次一起 fsync 落盘。
 // 删除墓碑用 op=WALOpDelete、value 传 nil。
 func (w *WAL) Append(op uint8, key, value []byte) error {
+	if err := checkRecord(op, key, value); err != nil {
+		return err
+	}
 	req := &walReq{op: op, key: key, value: value, done: make(chan error, 1)}
 	w.reqCh <- req
 	return <-req.done
@@ -109,6 +130,11 @@ func (w *WAL) Append(op uint8, key, value []byte) error {
 // 调用方必须保证调用期间没有并发 Append（否则会丢写）：本项目由 KVServer.cpMu 独占锁
 // 让所有写静默后再调用。重写经 flushLoop 执行以维持"文件唯一写者"不变式。
 func (w *WAL) Rewrite(records []WALRecord) error {
+	for _, r := range records {
+		if err := checkRecord(r.Op, r.Key, r.Value); err != nil {
+			return err
+		}
+	}
 	rw := &walRewrite{records: records, done: make(chan error, 1)}
 	w.rewriteCh <- rw
 	return <-rw.done
@@ -205,6 +231,16 @@ func (w *WAL) doRewrite(records []WALRecord) error {
 	return fsyncDir(filepath.Dir(w.path))
 }
 
+func checkRecord(op uint8, key, value []byte) error {
+	if op != WALOpPut && op != WALOpDelete {
+		return fmt.Errorf("wal: unknown operation %d", op)
+	}
+	if uint64(len(key)) > 1<<32-1 || uint64(len(value)) > 1<<32-1 {
+		return fmt.Errorf("wal: record length exceeds format")
+	}
+	return nil
+}
+
 // encodeRecord 编码一条 WAL 记录：[op u8][klen u32][vlen u32][key][value]（BigEndian）。
 func encodeRecord(op uint8, key, value []byte) []byte {
 	buf := make([]byte, 9, 9+len(key)+len(value))
@@ -244,31 +280,62 @@ func (w *WAL) Replay(fn func(op uint8, key, value []byte) error) error {
 	}
 	defer f.Close()
 
-	r := bufio.NewReader(f)
+	_, _, err = scanWAL(f, fn)
+	return err
+}
+
+// Use the observed file length to identify incomplete records before
+// allocating. A read error inside that boundary is not a recoverable tear.
+func scanWAL(f *os.File, apply func(uint8, []byte, []byte) error) (int64, int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, 0, err
+	}
+	size := info.Size()
+	if size == 0 {
+		return 0, 0, nil
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, size), 64<<10)
+	var offset int64
 	var hdr [9]byte
-	for {
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
-			break // EOF 或残缺头部：正常结束
+	for offset < size {
+		n := min(int64(len(hdr)), size-offset)
+		if _, err := io.ReadFull(r, hdr[:n]); err != nil {
+			return offset, size, err
 		}
 		op := hdr[0]
-		klen := binary.BigEndian.Uint32(hdr[1:5])
-		vlen := binary.BigEndian.Uint32(hdr[5:9])
-
-		key := make([]byte, klen)
-		if _, err := io.ReadFull(r, key); err != nil {
-			break // 残缺尾写
+		if op != WALOpPut && op != WALOpDelete {
+			return offset, size, fmt.Errorf("wal: unknown operation %d at offset %d", op, offset)
 		}
-		var value []byte
-		if vlen > 0 {
-			value = make([]byte, vlen)
-			if _, err := io.ReadFull(r, value); err != nil {
-				break // 残缺尾写
+		if n < int64(len(hdr)) {
+			break
+		}
+		k := int64(binary.BigEndian.Uint32(hdr[1:5]))
+		v := int64(binary.BigEndian.Uint32(hdr[5:9]))
+		if k+v > size-offset-n {
+			break
+		}
+		if int64(int(k+v)) != k+v {
+			return offset, size, fmt.Errorf("wal: record too large at offset %d", offset)
+		}
+		if apply == nil {
+			if _, err := r.Discard(int(k + v)); err != nil {
+				return offset, size, err
+			}
+		} else {
+			data := make([]byte, k+v)
+			if _, err := io.ReadFull(r, data); err != nil {
+				return offset, size, err
+			}
+			value := data[k:]
+			if op == WALOpDelete && v == 0 {
+				value = nil
+			}
+			if err := apply(op, data[:k:k], value); err != nil {
+				return offset, size, err
 			}
 		}
-
-		if err := fn(op, key, value); err != nil {
-			return err
-		}
+		offset += n + k + v
 	}
-	return nil
+	return offset, size, nil
 }

@@ -87,33 +87,23 @@ func NewKVServerWithProjection(cfg *config.GlobalConfig, p storage.Projection) (
 	}
 
 	if cfg.Mode == config.ModeStandalone {
-		wal, err := storage.NewWAL(cfg.WALPath)
+		wal, err := storage.RecoverWAL(cfg.WALPath, func(op uint8, key, value []byte) error {
+			if op == storage.WALOpDelete {
+				return kv.storage.Delete(key)
+			}
+			return kv.storage.Put(key, value)
+		})
 		if err != nil {
+			_ = kv.storage.Close()
 			return nil, err
 		}
 		kv.wal = wal
-		kv.replayWAL()
 		return kv, nil
 	}
 
 	// raft 模式：写经 Raft 日志
 	kv.raft = raft.NewRaft(cfg.Peers, cfg.Me)
 	return kv, nil
-}
-
-// replayWAL 启动时把 WAL 中的记录重放进 memtable（幂等盲写）。
-func (k *KVServer) replayWAL() {
-	if err := k.wal.Replay(func(op uint8, key, value []byte) error {
-		switch op {
-		case storage.WALOpPut:
-			return k.storage.Put(key, value)
-		case storage.WALOpDelete:
-			return k.storage.Delete(key)
-		}
-		return nil
-	}); err != nil {
-		slog.Error("WAL replay failed", "error", err)
-	}
 }
 
 // Run 运行 FSM。standalone 模式下写已在 Write 中直接落 WAL+存储，无需 apply 循环。

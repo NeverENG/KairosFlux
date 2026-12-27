@@ -3,6 +3,8 @@ package semantic_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	kf "github.com/ChronoBrew/KairosFlux"
@@ -88,5 +90,50 @@ func TestIndexEvidenceAndReplay(t *testing.T) {
 	wrong, _ := semantic.KV().Index("other")
 	if _, _, err := wrong.Select(ctx, db, "4", filter); !errors.Is(err, storage.ErrProjection) {
 		t.Fatal(err)
+	}
+}
+
+func TestIndexAfterTornWALRestart(t *testing.T) {
+	idx, err := semantic.KV().Index("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := kf.Options{DataDir: t.TempDir(), Projection: idx.Projection()}
+	open := func() *kf.Engine {
+		t.Helper()
+		db, err := kf.Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	write := func(want uint64, payload string) {
+		t.Helper()
+		db := open()
+		defer db.Close()
+		if seq, err := db.PutVersioned("event:1", []byte(payload), 1, "test", 1); err != nil || seq != want {
+			t.Fatal(seq, err)
+		}
+	}
+	write(1, `{"tag":"old"}`)
+	f, err := os.OpenFile(filepath.Join(opts.DataDir, "wal.log"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Write([]byte{storage.WALOpPut, 0, 0, 0, 1, 0, 0, 0, 12, 'k', 'v'})
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	write(2, `{"tag":"new"}`)
+	db := open()
+	defer db.Close()
+	for _, term := range []string{"old", "new"} {
+		src, _, err := idx.Select(t.Context(), db, "after", semantic.Filter{Contains: []string{term}})
+		if err != nil || term == "old" && len(src.Refs) != 0 || term == "new" && (len(src.Refs) != 1 || src.Refs[0].Seq != 2) {
+			t.Fatal(term, src.Refs, err)
+		}
+	}
+	if old, ok, err := db.GetVersion("event:1", 1); err != nil || !ok || string(old.Payload) != `{"tag":"old"}` {
+		t.Fatal(old, ok, err)
 	}
 }
