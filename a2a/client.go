@@ -100,6 +100,11 @@ func exchange(client *http.Client, req *http.Request, expected string) ([]byte, 
 		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests {
+		// Drain small overload responses so the transport can reuse the connection.
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, limit+1))
+		return nil, ErrBusy
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("a2a: HTTP status %d", res.StatusCode)
 	}

@@ -166,3 +166,119 @@ func TestRefreshConcurrentRevisions(t *testing.T) {
 	}
 	read()
 }
+
+// Hold admitted requests before publication. Every client must either reach
+// the barrier or observe overload before the database is allowed to proceed.
+func TestRefreshBurst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	idx, err := semantic.KV().Index("profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir(), Projection: idx.Projection()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	archive, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if _, err := db.PutVersioned("p:0", []byte(`{"ref":"M0"}`), 1, "test", 1); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := idx.Watch(db, semantic.Filter{Contains: []string{"M0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := evidence.Scope{Name: "burst", Until: 10}
+	const clients = 64
+	for _, budget := range []int{0, 8} {
+		t.Run(fmt.Sprintf("limit=%d", budget), func(t *testing.T) {
+			skill, err := Skill(watch, archive, scope, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := skill.Run
+			release := make(chan struct{})
+			admitted := make(chan struct{}, clients)
+			skill.Run = func(ctx context.Context, input json.RawMessage) (any, error) {
+				admitted <- struct{}{}
+				select {
+				case <-release:
+					return run(ctx, input)
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			want := clients
+			if budget > 0 {
+				want = budget
+				skill, err = a2a.Limit(skill, budget)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := a2a.NewHandler("http://localhost", "profiles", "test", skill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			read := func() (*evidence.Snapshot, error) {
+				return Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles")
+			}
+			rejected := make(chan error, clients)
+			ids := make(chan string, clients)
+			for range clients {
+				go func() {
+					s, err := read()
+					if err != nil {
+						rejected <- err
+						return
+					}
+					ids <- s.ID()
+				}()
+			}
+			count := 0
+			for range clients {
+				select {
+				case <-admitted:
+					count++
+				case err := <-rejected:
+					if !errors.Is(err, a2a.ErrBusy) {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			unblock()
+			if count != want {
+				t.Fatalf("admitted %d, want %d", count, want)
+			}
+			var id string
+			for range count {
+				select {
+				case got := <-ids:
+					if got == "" || id != "" && got != id {
+						t.Fatal("inconsistent snapshot", got, id)
+					}
+					id = got
+				case err := <-rejected:
+					t.Fatal(err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			if next, err := read(); err != nil || next.ID() != id {
+				t.Fatal("failed to recover", err)
+			}
+			t.Logf("admitted=%d rejected=%d verified=%d recovered=true", count, clients-count, count)
+		})
+	}
+}

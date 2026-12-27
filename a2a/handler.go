@@ -157,6 +157,10 @@ func send(w http.ResponseWriter, r *http.Request, skills map[string]Skill) {
 		return
 	}
 	result, err := skill.Run(r.Context(), call.Input)
+	if errors.Is(err, ErrBusy) {
+		fail(w, http.StatusTooManyRequests, "", "skill busy")
+		return
+	}
 	if errors.Is(err, ErrInvalidInput) {
 		fail(w, 400, "", "invalid skill arguments; see agent card")
 		return
@@ -179,7 +183,7 @@ func send(w http.ResponseWriter, r *http.Request, skills map[string]Skill) {
 }
 
 func fail(w http.ResponseWriter, code int, reason, detail string) {
-	status := map[int]string{400: "INVALID_ARGUMENT", 413: "RESOURCE_EXHAUSTED", 415: "INVALID_ARGUMENT", 500: "INTERNAL"}[code]
+	status := map[int]string{400: "INVALID_ARGUMENT", 413: "RESOURCE_EXHAUSTED", 415: "INVALID_ARGUMENT", 429: "RESOURCE_EXHAUSTED", 500: "INTERNAL"}[code]
 	body := map[string]any{"code": code, "message": detail}
 	if reason != "" {
 		if reason != "CONTENT_TYPE_NOT_SUPPORTED" {
