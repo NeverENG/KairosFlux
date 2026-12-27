@@ -94,6 +94,16 @@ func decodeKV(_, key string, payload []byte) (string, map[string]Scalar, error) 
 		}
 		return template, fields, nil
 	}
+	// The validity check above lets flat objects bypass Decoder.Token's
+	// per-field buffers. Decide before emitting fields so a fallback cannot
+	// mistake a partially decoded object for duplicate keys.
+	raw := bytes.TrimSpace(payload)
+	if raw[0] == '{' && !bytes.ContainsAny(raw[1:], "\\{[") {
+		if err := flatObject(raw[1:len(raw)-1], fields); err != nil {
+			return "", nil, err
+		}
+		return template, fields, nil
+	}
 	d := json.NewDecoder(bytes.NewReader(payload))
 	d.UseNumber()
 	if err := walk(d, "value", fields, 0); err != nil {
@@ -103,6 +113,41 @@ func decodeKV(_, key string, payload []byte) (string, map[string]Scalar, error) 
 }
 
 var escape = strings.NewReplacer("~", "~0", "/", "~1")
+
+// flatObject takes the interior of a validated JSON object with no escapes
+// or nested containers. Quotes delimit complete strings even with embedded
+// commas or colons. Copy tokens out of the caller's mutable input.
+func flatObject(body []byte, fields map[string]Scalar) error {
+	fields["value"] = Scalar{Kind: "object"}
+	body = bytes.TrimSpace(body)
+	for len(body) > 0 {
+		name, rest, _ := bytes.Cut(body[1:], []byte{'"'})
+		path := "value/" + escape.Replace(string(name))
+		if _, found := fields[path]; found {
+			return belief.ErrInvalid
+		}
+		_, rest, _ = bytes.Cut(rest, []byte{':'})
+		value := bytes.TrimSpace(rest)
+		if value[0] == '"' {
+			token, tail, _ := bytes.Cut(value[1:], []byte{'"'})
+			fields[path] = Scalar{"string", string(token)}
+			_, body, _ = bytes.Cut(tail, []byte{','})
+		} else {
+			token, tail, _ := bytes.Cut(value, []byte{','})
+			switch token[0] {
+			case 't', 'f':
+				fields[path] = Scalar{Kind: "boolean"}
+			case 'n':
+				fields[path] = Scalar{Kind: "null"}
+			default:
+				fields[path] = Scalar{"number", string(bytes.TrimSpace(token))}
+			}
+			body = tail
+		}
+		body = bytes.TrimSpace(body)
+	}
+	return nil
+}
 
 func walk(d *json.Decoder, path string, fields map[string]Scalar, depth int) error {
 	if depth > 64 {
