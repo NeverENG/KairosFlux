@@ -5,17 +5,17 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"sync"
+	"sync/atomic"
 )
 
 // TermCursor is a caller-owned, bounded hint for one repeated intersection.
 // It holds no file descriptors. Dropping it never changes query semantics.
 type TermCursor struct {
-	mu       sync.Mutex
+	gate     chan struct{}
 	engine   *Engine
 	revision string
 	terms    []string
-	prev     termPrefix
+	prev     atomic.Pointer[termPrefix]
 }
 
 // A new metadata publication changes the pointer, even for equal file counts.
@@ -33,32 +33,69 @@ type termPrefix struct {
 }
 
 func (m *Engine) TrackTerms(revision string, terms ...string) *TermCursor {
-	return &TermCursor{engine: m, revision: revision, terms: slices.Clone(terms)}
+	return &TermCursor{
+		gate: make(chan struct{}, 1), engine: m,
+		revision: revision, terms: slices.Clone(terms),
+	}
 }
 
 func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.engine == nil {
 		return nil, ProbeStats{}, ErrProjection
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, ProbeStats{}, err
 	}
-	if c.prev.exact != nil {
-		m := c.engine
-		m.mu.RLock()
-		current := termView{m.sst.snapshot.Load(), m.termEpoch}
-		m.mu.RUnlock()
-		if current == c.prev.view {
-			stats := ProbeStats{ReusedResult: true}
-			if current.tables != nil {
-				stats.ReusedTables = len(*current.tables)
-			}
-			return copyResult(c.prev.exact), stats, ctx.Err()
+	prev := c.prev.Load()
+	if rows, stats := c.cached(prev); rows != nil {
+		return rows, stats, ctx.Err()
+	}
+	// Only misses queue behind a scan. A cancelled waiter never needs
+	// the current reader to finish verification.
+	select {
+	case c.gate <- struct{}{}:
+		defer func() { <-c.gate }()
+	case <-ctx.Done():
+		return nil, ProbeStats{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ProbeStats{}, err
+	}
+	if latest := c.prev.Load(); latest != prev {
+		prev = latest
+		if rows, stats := c.cached(prev); rows != nil {
+			return rows, stats, ctx.Err()
 		}
 	}
-	return c.engine.probeTerms(ctx, &c.prev, c.revision, c.terms...)
+	// probeTerms clones the maps before applying overlays. Publish the
+	// new immutable prefix only after the entire read succeeds.
+	var next termPrefix
+	if prev != nil {
+		next = *prev
+	}
+	rows, stats, err := c.engine.probeTerms(ctx, &next, c.revision, c.terms...)
+	if err == nil {
+		c.prev.Store(&next)
+	}
+	return rows, stats, err
+}
+
+func (c *TermCursor) cached(prev *termPrefix) ([]LogEntry, ProbeStats) {
+	if prev == nil || prev.exact == nil {
+		return nil, ProbeStats{}
+	}
+	m := c.engine
+	m.mu.RLock()
+	current := termView{m.sst.snapshot.Load(), m.termEpoch}
+	m.mu.RUnlock()
+	if current != prev.view {
+		return nil, ProbeStats{}
+	}
+	stats := ProbeStats{ReusedResult: true}
+	if current.tables != nil {
+		stats.ReusedTables = len(*current.tables)
+	}
+	return copyResult(prev.exact), stats
 }
 
 func (prev *termPrefix) reuse(tables []termTable) int {
