@@ -61,7 +61,14 @@ func dataset(t *testing.T, domain, variant string) (*evidence.Snapshot, evidence
 		if domain == "" {
 			continue
 		}
-		put(&c, fmt.Sprintf("row:%d", i), fmt.Sprintf(`{"f":"M%d","g":"X%d","origin":"%s"}`, j, 900-k, domain))
+		switch domain {
+		case "registry":
+			put(&c, fmt.Sprintf("entry/%d", i+100), fmt.Sprintf(`{"principal":"M%d","ref":{"code":"X%d"}}`, j, 900-k))
+		case "billing":
+			put(&c, fmt.Sprintf("bill#%d", 800-i), fmt.Sprintf(`{"debit":"X%d","party":"M%d"}`, 900-k, j))
+		default:
+			put(&c, fmt.Sprintf("row:%d", i), fmt.Sprintf(`{"f":"M%d","g":"X%d"}`, j, 900-k))
+		}
 	}
 	ctx := context.Background()
 	sources := []evidence.Source{a, b}
@@ -93,6 +100,14 @@ func TestConcept(t *testing.T) {
 			t.Fatal(err, paths)
 		}
 		p := paths[0]
+		want := map[string]string{"repeat": "one-to-one", "forward": "one-to-many", "reverse": "many-to-one"}
+		if p.Cardinality() != want[variant] {
+			t.Fatal(p.Cardinality())
+		}
+		comparisons, err := s.DiscoverConcepts(context.Background())
+		if err != nil || len(comparisons) != 1 || comparisons[0].Left != account || comparisons[0].Right != member || len(comparisons[0].Concepts) != 1 {
+			t.Fatal(comparisons, err)
+		}
 		if p.Rows != 48 || p.NovelPairs == 0 || p.Left.From.Path != "value/f" || p.Right.From.Path != "value/g" {
 			t.Fatal(p)
 		}
@@ -105,6 +120,10 @@ func TestConcept(t *testing.T) {
 		}
 	}
 	partial, _ := bridge(t, "orders", "", 1)
+	pending, err := partial.DiscoverConcepts(context.Background())
+	if err != nil || len(pending) != 1 || pending[0].Blocked == nil {
+		t.Fatal(pending, err)
+	}
 	if _, err := partial.Concepts(context.Background(), member, account); err == nil {
 		t.Fatal("unverified path")
 	}

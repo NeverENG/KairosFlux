@@ -15,7 +15,77 @@ type Concept struct {
 	Left, Right             Relation
 	LeftBelief, RightBelief string
 	Rows, Pairs, NovelPairs int
+	LeftCount, RightCount   int
 	Collision               *Collision
+}
+
+// Cardinality describes observed bindings, not a schema constraint.
+func (c Concept) Cardinality() string {
+	switch {
+	case c.Pairs == 0:
+		return "unknown"
+	case c.Pairs > c.LeftCount && c.Pairs > c.RightCount:
+		return "many-to-many"
+	case c.Pairs > c.LeftCount:
+		return "one-to-many"
+	case c.Pairs > c.RightCount:
+		return "many-to-one"
+	default:
+		return "one-to-one"
+	}
+}
+
+// Comparison retains a blocked pair so an agent can request more evidence
+// without treating an unresolved competitor as absent.
+type Comparison struct {
+	Left, Right Family
+	Concepts    []Concept
+	Blocked     error
+}
+
+// DiscoverConcepts proposes families sharing a bridge without naming either
+// endpoint up front. Orient each pair canonically, including unresolved ones.
+func (s Study) DiscoverConcepts(ctx context.Context) ([]Comparison, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.snapshot == nil {
+		return nil, belief.ErrInvalid
+	}
+	targets := map[Family]map[Family]bool{}
+	for i, c := range s.discovery.Candidates {
+		if i < len(s.findings) && s.findings[i].Belief.Verification().State == belief.Refuted {
+			continue
+		}
+		from := c.Relation.From.Family
+		if targets[from] == nil {
+			targets[from] = map[Family]bool{}
+		}
+		targets[from][c.Relation.To.Family] = true
+	}
+	var results []Comparison
+	seen := map[[2]Family]bool{}
+	for _, from := range slices.SortedFunc(maps.Keys(targets), compareFamily) {
+		families := slices.SortedFunc(maps.Keys(targets[from]), compareFamily)
+		for i, left := range families {
+			for _, right := range families[i+1:] {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				pair := [2]Family{left, right}
+				if left.Source == right.Source || seen[pair] {
+					continue
+				}
+				seen[pair] = true
+				concepts, err := s.Concepts(ctx, left, right)
+				if err != nil && err != ErrUnverified && err != ErrAmbiguous && err != ErrRepeated {
+					return nil, err
+				}
+				results = append(results, Comparison{left, right, concepts, err})
+			}
+		}
+	}
+	return results, nil
 }
 
 // Binding keeps a concrete source row for replay, even for a repeated pair.
@@ -131,6 +201,7 @@ func join(ctx context.Context, keys []string, l, r *Finding) (alignment, error) 
 		p.byRight[row.Right] = row
 	}
 	p.Pairs = len(training)
+	p.LeftCount, p.RightCount = len(p.byLeft), len(p.byRight)
 	for _, seen := range training {
 		if !seen {
 			p.NovelPairs++
