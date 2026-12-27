@@ -11,6 +11,7 @@ import (
 // SkipList 是一张有序跳表，Engine 用它承载内存中的活跃表与待 flush 的不可变表。
 // 它自身不加锁——并发由持有者（Engine）统一同步。
 type SkipList struct {
+	terms    map[string]signature
 	size     int
 	level    int
 	head     *SkipNode

@@ -166,6 +166,7 @@ func (ss *SSTable) DeleteSSTable(meta *SSTableMeta) {
 	// 与索引/布隆缓存同时剔除常驻句柄与已缓存数据块，否则每轮 compaction 泄漏一个 fd、
 	// 并让已删文件的块长期占用缓存预算。
 	_ = os.Remove(meta.Filepath + ".derived")
+	_ = os.Remove(meta.Filepath + termSuffix)
 	ss.closeFile(meta.Filepath)
 	ss.blocks.dropFile(meta.Filepath)
 	ss.idxMu.Lock()

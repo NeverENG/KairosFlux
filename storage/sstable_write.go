@@ -14,6 +14,10 @@ import (
 )
 
 func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
+	return ss.writeTable(entries, nil)
+}
+
+func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature) error {
 	if len(entries) == 0 {
 		return ErrNoEntries
 	}
@@ -32,6 +36,8 @@ func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
 	}
 	defer file.Close()
 
+	terms := ss.newTerms(fullPath)
+	defer terms.abort()
 	// 构建数据 buffer + 块索引
 	var blockIdx []blockMeta
 
@@ -39,6 +45,7 @@ func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
 	// 目标是 bytes.Buffer，其 Write 按文档永不返回错误（容量不足时直接 panic）。
 	var buf bytes.Buffer
 	for i, entry := range entries {
+		terms.observe(entry.Key, entry.Value, prepared)
 		bi := i / SSTableBlockSize
 		if i%SSTableBlockSize == 0 {
 			blockIdx = append(blockIdx, blockMeta{blockOffset: int64(buf.Len())})
@@ -101,6 +108,7 @@ func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
 		Size:        info.Size(),
 		MaxKeyKnown: true,
 	}
+	terms.publish()
 	ss.AddMeta(meta)
 	flushBytesWritten.Add(info.Size())
 	return nil
@@ -221,11 +229,14 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 		derived.collector = ss.newCollector()
 	}
 	defer derived.abort()
+	terms := ss.newTerms(fullPath)
+	defer terms.abort()
 	count := 0
 	for mi.Next() {
 		k := mi.Key()
 		v := mi.Value()
 		derived.observe(k, v)
+		terms.observe(k, v, nil)
 		bi := count / SSTableBlockSize
 		if count%SSTableBlockSize == 0 {
 			blockIdx = append(blockIdx, blockMeta{blockOffset: dataOffset})
@@ -311,6 +322,7 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 	}
 
 	derived.publish()
+	terms.publish()
 	ss.AddMeta(newMeta)
 	compactionBytesWritten.Add(info.Size())
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", info.Size())

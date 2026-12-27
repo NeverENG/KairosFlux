@@ -271,6 +271,7 @@ func (m *Engine) SnapshotLive() []LogEntry {
 
 // search 在跳表中查找指定 key，返回值和是否找到
 func (m *Engine) Put(key []byte, value []byte) error {
+	sig := m.opts.Projection.project(key, value)
 	full := int64(len(key)) + int64(len(value))
 	m.acquireCredit(full) // 字节级令牌桶背压：信用不足则阻塞
 
@@ -282,6 +283,9 @@ func (m *Engine) Put(key []byte, value []byte) error {
 	}
 
 	delta := m.active.insert(key, value)
+	if m.opts.Projection.enabled() {
+		m.active.record(key, sig)
+	}
 
 	// 检查 active 表大小是否超过阈值，触发 flush
 	if m.active.size > m.maxSize {
@@ -329,6 +333,9 @@ func (m *Engine) Delete(key []byte) error {
 	// 无法 shadow 已 flush 到 SSTable 的同名旧值——读路径会从 SSTable 把它「复活」。
 	// 删除因此变为幂等盲写，不再返回 key not found。
 	delta := m.active.insert(key, nil)
+	if m.opts.Projection.enabled() {
+		m.active.record(key, signature{})
+	}
 
 	if m.active.size > m.maxSize {
 		m.StartFlush()
@@ -378,7 +385,7 @@ func (m *Engine) Flush() {
 	slog.Debug("flushing memtable", "entries", dirty.size)
 
 	allEntries := collectAllEntry(dirty)
-	err := m.sst.WriteToSSTable(allEntries)
+	err := m.sst.writeTable(allEntries, dirty.terms)
 	if err != nil {
 		slog.Error("flush error", "error", err)
 		m.StartFlush() // 重试；dirty 保留不丢数据，信用待重试成功后再释放
