@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 )
 
 // Flush and compaction use the same on-disk row format. Only the Bloom
@@ -16,7 +17,10 @@ type tableEncoder struct {
 	header [4]byte
 	offset int64
 	blocks []blockMeta
-	keys   [][]byte
+	count  int
+	first  []byte
+	keys   [][]byte // flush entries remain live for the duration of encoding
+	merged mergeKeys
 }
 
 // A zero hint means the row count is unknown until the merge completes.
@@ -27,20 +31,35 @@ func newTableEncoder(dst io.Writer, hint int) *tableEncoder {
 	}
 	return &tableEncoder{
 		out:    bufio.NewWriterSize(dst, size),
-		keys:   make([][]byte, 0, hint),
+		keys:   initialKeys(hint),
 		blocks: make([]blockMeta, 0, (hint+SSTableBlockSize-1)/SSTableBlockSize),
 	}
+}
+
+func initialKeys(hint int) [][]byte {
+	if hint == 0 {
+		return nil
+	}
+	return make([][]byte, 0, hint)
 }
 
 func (e *tableEncoder) row(key, value []byte) error {
 	if uint64(len(key)) > math.MaxUint32 || uint64(len(value)) >= uint64(tombstoneValLen) {
 		return fmt.Errorf("storage: SSTable row length out of range")
 	}
-	if len(e.keys)%SSTableBlockSize == 0 {
+	if e.count%SSTableBlockSize == 0 {
 		e.blocks = append(e.blocks, blockMeta{blockOffset: e.offset})
 	}
 	e.blocks[len(e.blocks)-1].lastKey = key
-	e.keys = append(e.keys, key)
+	if e.count == 0 {
+		e.first = key
+	}
+	e.count++
+	if e.keys == nil {
+		e.merged.add(key)
+	} else {
+		e.keys = append(e.keys, key)
+	}
 
 	// bufio retains the first error through the final Write, even for an
 	// empty value. Only nil encodes a tombstone.
@@ -63,7 +82,12 @@ func (e *tableEncoder) row(key, value []byte) error {
 // The logical data length is the index start even when the last block is
 // still buffered. Never publish either file until the entire tail drains.
 func (e *tableEncoder) finish(terms *termWriter) (*PartitionedBloom, error) {
-	pb, err := writeIndexedTail(e.out, e.blocks, e.keys, e.offset, terms)
+	keys := slices.Values(e.keys)
+	if e.keys == nil {
+		keys = e.merged.all
+	}
+	pb, err := writeIndexedTail(e.out, e.blocks, bloomForKeys(keys, e.count), e.offset, terms)
+	e.merged = mergeKeys{}
 	if err != nil {
 		return nil, err
 	}

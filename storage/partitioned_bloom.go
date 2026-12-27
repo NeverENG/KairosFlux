@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"iter"
+	"slices"
 )
 
 // DefaultNamespaceSep 是默认的命名空间分隔符。
@@ -50,10 +52,14 @@ func splitNamespace(key []byte, sep byte) ([]byte, []byte) {
 // 适合 SSTable 这类 key 集合已知且构建后不再变更的场景，sizing 比 Add
 // 逐个懒创建（共用一个 n）更精确。
 func BuildPartitionedBloom(keys [][]byte, sep byte, p float64) *PartitionedBloom {
+	return partitionKeys(slices.Values(keys), len(keys), sep, p)
+}
+
+func partitionKeys(keys iter.Seq[[]byte], count int, sep byte, p float64) *PartitionedBloom {
 	counts := make(map[string]int)
 	// 排序键通常共享前缀，只在前缀变化时为字典复制字符串。
 	var last string
-	for _, k := range keys {
+	for k := range keys {
 		ns, _ := splitNamespace(k, sep)
 		if string(ns) != last {
 			last = string(ns)
@@ -62,14 +68,14 @@ func BuildPartitionedBloom(keys [][]byte, sep byte, p float64) *PartitionedBloom
 	}
 	pb := &PartitionedBloom{
 		sep:        sep,
-		n:          len(keys), // 后续若再 Add 的兜底容量
+		n:          count, // 后续若再 Add 的兜底容量
 		p:          p,
 		partitions: make(map[string]*BloomFilter),
 	}
 	for ns, c := range counts {
 		pb.partitions[ns] = NewBloomFilter(c, p)
 	}
-	for _, k := range keys {
+	for k := range keys {
 		ns, suf := splitNamespace(k, sep)
 		pb.partitions[string(ns)].Add(suf)
 	}

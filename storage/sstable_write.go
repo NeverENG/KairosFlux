@@ -6,10 +6,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -148,10 +150,14 @@ func (ss *SSTable) writeTable(entries []LogEntry, dirty *SkipList, pressure bool
 // 共享 "前缀:"，必然连续。若每个前缀平均不足八行，分区头和最小
 // 64 位位图比有效过滤位更贵。保留小表和真正的共享命名空间。
 func buildTableBloom(keys [][]byte) *PartitionedBloom {
-	limit := max(64, len(keys)/8)
+	return bloomForKeys(slices.Values(keys), len(keys))
+}
+
+func bloomForKeys(keys iter.Seq[[]byte], count int) *PartitionedBloom {
+	limit := max(64, count/8)
 	var prev []byte
 	groups := 0
-	for _, key := range keys {
+	for key := range keys {
 		i := bytes.IndexByte(key, DefaultNamespaceSep)
 		if i <= 0 || bytes.Equal(key[:i], prev) {
 			continue
@@ -162,9 +168,9 @@ func buildTableBloom(keys [][]byte) *PartitionedBloom {
 			if sep, ok := unusedSeparator(keys); ok {
 				// 沿用已有的分隔符字段。旧读者也会把所有键路由到默认分区。
 				// 共享全键过滤器失去前缀精确排除，增加位数以降低额外块读。
-				pb := NewPartitionedBloom(sep, len(keys), defaultBloomFPRate/10)
-				bf := NewBloomFilter(len(keys), pb.p)
-				for _, k := range keys {
+				pb := NewPartitionedBloom(sep, count, defaultBloomFPRate/10)
+				bf := NewBloomFilter(count, pb.p)
+				for k := range keys {
 					bf.Add(k)
 				}
 				pb.partitions[""] = bf
@@ -173,13 +179,13 @@ func buildTableBloom(keys [][]byte) *PartitionedBloom {
 			break
 		}
 	}
-	return BuildPartitionedBloom(keys, DefaultNamespaceSep, defaultBloomFPRate)
+	return partitionKeys(keys, count, DefaultNamespaceSep, defaultBloomFPRate)
 }
 
 // 二进制键可能使用全部字节。无空闲分隔符时保留原布局。
-func unusedSeparator(keys [][]byte) (byte, bool) {
+func unusedSeparator(keys iter.Seq[[]byte]) (byte, bool) {
 	var used [256]bool
-	for _, k := range keys {
+	for k := range keys {
 		for _, c := range k {
 			used[c] = true
 		}
@@ -193,7 +199,10 @@ func unusedSeparator(keys [][]byte) (byte, bool) {
 }
 
 func writeBloomSection(w io.Writer, keys [][]byte) (*PartitionedBloom, error) {
-	pb := buildTableBloom(keys)
+	return writeBloom(w, buildTableBloom(keys))
+}
+
+func writeBloom(w io.Writer, pb *PartitionedBloom) (*PartitionedBloom, error) {
 	blob := pb.Encode()
 	if _, err := w.Write(blob); err != nil {
 		return nil, err
@@ -217,10 +226,10 @@ func writeBloomSection(w io.Writer, keys [][]byte) (*PartitionedBloom, error) {
 // EnsureMeta 在新格式文件上算出错误的 MaxKey，[MinKey,MaxKey] 过滤随即跳过整个文件；
 // 而调用方以为落盘成功——Flush 会丢弃内存副本，compaction 会删除源文件。
 func writeTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64) (*PartitionedBloom, error) {
-	return writeIndexedTail(w, blocks, keys, indexStart, nil)
+	return writeIndexedTail(w, blocks, buildTableBloom(keys), indexStart, nil)
 }
 
-func writeIndexedTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64, terms *termWriter) (*PartitionedBloom, error) {
+func writeIndexedTail(w io.Writer, blocks []blockMeta, pb *PartitionedBloom, indexStart int64, terms *termWriter) (*PartitionedBloom, error) {
 	directoryEnd := indexStart
 	// 块索引: [LastKeyLen(4B)][LastKey][BlockOffset(8B)] × N
 	for _, b := range blocks {
@@ -241,8 +250,7 @@ func writeIndexedTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart
 			return nil, fmt.Errorf("write inline terms: %w", err)
 		}
 	}
-	pb, err := writeBloomSection(w, keys)
-	if err != nil {
+	if _, err := writeBloom(w, pb); err != nil {
 		return nil, fmt.Errorf("write bloom section: %w", err)
 	}
 
@@ -334,7 +342,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		slog.Error("merge iteration failed", "error", err)
 		return nil
 	}
-	count := len(enc.keys)
+	count := enc.count
 	if count == 0 {
 		slog.Warn("no entries to merge")
 		return nil
@@ -354,8 +362,8 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	newMeta := &SSTableMeta{
 		Level:       targetLevel,
 		Filepath:    fullPath,
-		MinKey:      enc.keys[0],
-		MaxKey:      enc.keys[count-1],
+		MinKey:      enc.first,
+		MaxKey:      enc.blocks[len(enc.blocks)-1].lastKey,
 		Size:        size,
 		MaxKeyKnown: true,
 	}
