@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"slices"
+	"strings"
 
 	"github.com/ChronoBrew/KairosFlux/belief"
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -27,12 +28,35 @@ func (m Model) Index(source string) (Index, error) {
 
 // Length framing keeps arbitrary paths, tokens and model names distinct.
 func term(parts ...string) string {
-	var b []byte
-	for _, s := range parts {
+	// Keep common terms on the stack. For long terms, write the remaining
+	// bytes directly into the result instead of growing a second buffer.
+	var frame [128]byte
+	b := frame[:0]
+	for i, s := range parts {
+		if len(s) > cap(b)-len(b)-binary.MaxVarintLen64 {
+			return extendedTerm(b, parts[i:])
+		}
 		b = binary.AppendUvarint(b, uint64(len(s)))
 		b = append(b, s...)
 	}
 	return string(b)
+}
+
+func extendedTerm(prefix []byte, parts []string) string {
+	var b strings.Builder
+	size := len(prefix)
+	for _, s := range parts {
+		size += len(s) + binary.MaxVarintLen64
+	}
+	b.Grow(size)
+	b.Write(prefix)
+	var buf [binary.MaxVarintLen64]byte
+	for _, s := range parts {
+		n := binary.PutUvarint(buf[:], uint64(len(s)))
+		b.Write(buf[:n])
+		b.WriteString(s)
+	}
+	return b.String()
 }
 
 func (i Index) Projection() storage.Projection {
