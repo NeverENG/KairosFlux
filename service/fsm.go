@@ -88,12 +88,7 @@ func NewKVServerWithProjection(cfg *config.GlobalConfig, p storage.Projection) (
 	}
 
 	if cfg.Mode == config.ModeStandalone {
-		wal, err := storage.RecoverWAL(cfg.WALPath, func(op uint8, key, value []byte) error {
-			if op == storage.WALOpDelete {
-				return kv.storage.Delete(key)
-			}
-			return kv.storage.Put(key, value)
-		})
+		wal, err := storage.RecoverWAL(cfg.WALPath, kv.applyRecord)
 		if err != nil {
 			_ = kv.storage.Close()
 			return nil, err
@@ -149,17 +144,23 @@ func (k *KVServer) writeStandalone(cmd Command) error {
 func (k *KVServer) applyStandalone(cmd Command) error {
 	switch cmd.Type {
 	case CommandPut:
-		if err := k.wal.Append(storage.WALOpPut, cmd.Key, cmd.Value); err != nil {
-			return err
+		// 与 MemTable 一致，nil 为墓碑，非 nil 空切片为普通值。
+		if cmd.Value != nil {
+			return k.wal.AppendAndApply(storage.WALOpPut, cmd.Key, cmd.Value, k.applyRecord)
 		}
-		return k.storage.Put(cmd.Key, cmd.Value)
+		fallthrough
 	case CommandDelete:
-		if err := k.wal.Append(storage.WALOpDelete, cmd.Key, nil); err != nil {
-			return err
-		}
-		return k.storage.Delete(cmd.Key)
+		return k.wal.AppendAndApply(storage.WALOpDelete, cmd.Key, nil, k.applyRecord)
 	}
 	return nil
+}
+
+// 实时发布和重放共享同一套操作语义。
+func (k *KVServer) applyRecord(op uint8, key, value []byte) error {
+	if op == storage.WALOpDelete {
+		return k.storage.Delete(key)
+	}
+	return k.storage.Put(key, value)
 }
 
 // checkpointInterval 每累计多少次写触发一次 WAL 自清洁重写。取 2×MaxMemTableSize：
