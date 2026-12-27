@@ -2241,6 +2241,6 @@ go test -race ./skills/selection -run '^$' -bench '^BenchmarkBurstSmall$' -bench
 
 ```sh
 GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkVersionBurst$' -benchtime=16384x -benchmem -timeout=65s
-go test ./service -run '^$' -bench '^BenchmarkProjectedWrite$' -benchtime=1024x -benchmem
-go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenMillion$' -benchtime=1x -v -timeout=140s
+GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkProjectedWrite$' -benchtime=1024x -benchmem -timeout=90s
+GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenMillion$' -benchtime=1x -benchmem -v -timeout=140s
 ```
