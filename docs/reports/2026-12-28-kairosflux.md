@@ -1280,3 +1280,34 @@ go test ./dependency -run '^$' -bench '^BenchmarkSharedRoute$' -benchtime=64x -c
 go test ./dependency -run '^$' -bench '^BenchmarkPatchRoute$/^rules=8192$/^dynamic=false$' -benchtime=65536x -count=3 -benchmem
 go test -race ./semantic -run '^TestAttributionWithdrawal$/follow_the_current_payer'
 ```
+
+### 02:05 固定订阅回退复测与解释成本（d78ecfd）
+
+复现了上轮固定依赖吞吐下降。保留分桶反向索引，改为直接积累规则的读取集和报告中的触发原因。超过 8 个不同读取地址才建去重表。每条变动只发一次，订阅者列表无重复，所以相同触发原因不再需要第二份哈希表去重。报告与图独立持有各自的切片，消费者修改解释不会影响后续撤回。
+
+下面三个版本依次为分桶前 2fefed3、分桶后 358713c、本轮 d78ecfd。每轮换序，遍历三版全部六种排列，每档每版六个独立进程取中位数，使用相同基准，固定单线程调用。全为内存图传播时间，不含 A2A 和数据库读写。
+
+|负载与每版批数|版本|批/s|p50 / p95 / p99（μs）|B/批|分配次数/批|
+|---|---|---:|---:|---:|---:|
+|8192 固定依赖触发一条，393216|2fefed3|463607|1.46 / 4.04 / 7.08|9792|37|
+|同上|358713c|420610|1.56 / 4.73 / 11.52|9808|37|
+|同上|d78ecfd|508388|1.25 / 3.88 / 7.56|8640|27|
+|8192 全触发，576|2fefed3|127.0|7821 / 8454 / 8662|21191363|188162|
+|同上|358713c|126.8|7881 / 8459 / 8812|21191455|188162|
+|同上|d78ecfd|206.3|4856 / 5226 / 5395|12339695|106242|
+|32768 单条换证，98304|358713c|173521|3.67 / 17.32 / 28.90|40192|51|
+|同上|d78ecfd|193555|3.29 / 16.02 / 24.15|39024|41|
+
+固定单条吞吐超过分桶前 9.7%，p99 仍高 0.48 μs。全触发峰值 RSS 从上轮 43.5–44.4 MB 降至 34.8–35.5 MB，单组仅 96 批，p99 靠近样本最大值。32768 换证首轮短测每版 1536 批吞吐从 131449 降至 124200 批/s，延长样本后方向反转，表中保留长测结果。另测 2048 共同换证每版 384 批，464→693 批/s，p99 从 2465 降至 1640 μs。不能用这些数据推断任意宽度规则的速度。
+
+A2A 跨源归属场景重跑，96、1536、12288 个别名各 128 轮，5345280 次对照全部一致。最大档本地增量刷新 53674 批/s，p50 / p95 / p99 为 17.25 / 28.46 / 41.13 μs。该计时不包含先行获取跨源证据的时间。新增 0、1、7、8、9、513 字段重复读取、负查找、存档恢复、撤回、报告隔离测试，竞态重复 15 次通过。全仓测试、go vet 和 dependency、profile/...、semantic、skills/selection 竞态测试通过。下一轮回到存储层，优先复查 00:17 的单写者回退。
+
+原始输出及顺序脚本位于 /tmp/kf-night-1227/subs4-*，其中 subs4-paired 和 subs4-paired.py 用于六序复测与汇总。旧版 2fefed3 仍只移入 subscribers_bench_test.go。
+
+```sh
+go test ./dependency -run '^$' -bench '^BenchmarkPatchRoute$/^rules=8192$/^dynamic=false$' -benchtime=65536x -benchmem
+go test ./dependency -run '^$' -bench '^BenchmarkRuleFanout$/^touched=8192$' -benchtime=96x -benchmem
+go test ./dependency -run '^$' -bench '^BenchmarkPatchRoute$/^rules=32768$/^dynamic=true$' -benchtime=16384x -benchmem
+go test -race ./dependency -run TestRepeatedReadsAndCauses -count=15
+GOMEMLIMIT=2GiB go test -tags=integration ./semantic -run '^TestAttributionFanout$' -count=1 -timeout=120s -v
+```
