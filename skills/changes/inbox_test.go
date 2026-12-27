@@ -1,0 +1,110 @@
+package changes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	kf "github.com/ChronoBrew/KairosFlux"
+	"github.com/ChronoBrew/KairosFlux/a2a"
+	"github.com/ChronoBrew/KairosFlux/profile/attribution"
+	"github.com/ChronoBrew/KairosFlux/semantic"
+)
+
+// Vary the sender's transport boundaries without changing logical content.
+// A malformed tail arrives only after one full group of local writes.
+func TestInboxPublication(t *testing.T) {
+	ctx := t.Context()
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const name = "reminders"
+	box := Inbox{Store: db, Subscription: name}
+	const total = 4608
+	send := func(seq uint64, n, width int, fault string) (*Stored, error) {
+		skill := a2a.Skill{ID: SkillID, Name: "test", Tags: []string{"test"}, Description: "inbox test", Run: func(_ context.Context, raw json.RawMessage) (any, error) {
+			var q request
+			if json.Unmarshal(raw, &q) != nil || q.Action != "page" {
+				return nil, a2a.ErrInvalidInput
+			}
+			offset := 0
+			if q.Continue != "" {
+				var err error
+				offset, err = strconv.Atoi(q.Continue)
+				if err != nil || offset < 0 || offset >= n {
+					return nil, a2a.ErrInvalidInput
+				}
+			}
+			end := min(n, offset+width)
+			b := Batch{Subscription: name, Sequence: seq, Checkpoint: strings.Repeat("a", 64), Changes: make([]Change, 0, end-offset)}
+			for j := offset; j < end; j++ {
+				c := Change{Alias: fmt.Sprintf("account/%05d", j), State: semantic.Pending}
+				if fault == "rewrite" && j == n-1 {
+					c.State = semantic.Conflicting
+				}
+				b.Changes = append(b.Changes, c)
+			}
+			p := pageReply{response: response{Subscription: name, Batch: &b}, Position: &position{Offset: offset, Total: n}}
+			if end < n {
+				p.Continue = strconv.Itoa(end)
+			} else if fault != "missing receipt" {
+				p.Receipt = "done"
+			}
+			return p, nil
+		}}
+		h, err := a2a.NewHandler("http://localhost", "inbox", "test", skill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		return box.Receive(ctx, srv.Client(), srv.URL, total)
+	}
+	if d, err := send(1, total, 256, "missing receipt"); d != nil || !errors.Is(err, attribution.ErrFeed) {
+		t.Fatal(d, err)
+	}
+	if n, err := box.Head(ctx); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	if d, err := send(2, 0, 256, ""); d != nil || !errors.Is(err, attribution.ErrFeed) {
+		t.Fatal("gap", d, err)
+	}
+	for _, width := range []int{256, 137} {
+		if d, err := send(1, total, width, ""); d == nil || err != nil || d.Total != total {
+			t.Fatal(width, d, err)
+		}
+	}
+	if d, err := send(1, total, 256, "rewrite"); d != nil || !errors.Is(err, attribution.ErrFeed) {
+		t.Fatal("rewritten sequence", d, err)
+	}
+	if d, err := send(2, 0, 256, ""); d == nil || err != nil || d.Total != 0 {
+		t.Fatal(d, err)
+	}
+	if n, err := box.Head(ctx); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	if _, err := box.Replay(ctx, 2, func(Change) error { t.Fatal("nonempty"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	if _, err := box.Replay(ctx, 1, func(c Change) error {
+		if c.Alias != fmt.Sprintf("account/%05d", count) || c.State != semantic.Pending {
+			t.Fatal(count, c)
+		}
+		count++
+		return nil
+	}); err != nil || count != total {
+		t.Fatal(count, err)
+	}
+}
