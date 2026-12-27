@@ -57,6 +57,12 @@ func digest(id string) bool {
 // Open reconstructs counts from archived case verdicts and the pinned
 // snapshot. It validates the program revision without executing case checks.
 func Open(ctx context.Context, a evidence.Archive, id string, p Operator) (*Belief, error) {
+	return OpenOn(ctx, a, id, nil, p)
+}
+
+// OpenOn shares one already-verified snapshot across multiple hypotheses.
+// With a nil snapshot it loads the pinned cut from the archive.
+func OpenOn(ctx context.Context, a evidence.Archive, id string, s *evidence.Snapshot, p Operator) (*Belief, error) {
 	if a == nil || !digest(id) {
 		return nil, ErrInvalid
 	}
@@ -67,9 +73,13 @@ func Open(ctx context.Context, a evidence.Archive, id string, p Operator) (*Beli
 	if err != nil {
 		return nil, err
 	}
-	s, err := evidence.Open(ctx, a, r.Snapshot)
-	if err != nil {
-		return nil, err
+	if s == nil {
+		s, err = evidence.Open(ctx, a, r.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+	} else if s.ID() != r.Snapshot {
+		return nil, ErrInvalid
 	}
 	check, idx, err := compile(ctx, s, r.Hypothesis, p, r.Policy)
 	if err != nil {

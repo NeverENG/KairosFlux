@@ -186,12 +186,39 @@ func TestUnalignedSemanticDiscovery(t *testing.T) {
 	if _, _, err := repeated.Resolve(from, special); !errors.Is(err, ErrRepeated) {
 		t.Fatal(err, repeated.Discovery().Candidates)
 	}
+	resolvedID, err := next.Save(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limitedID, err := limited.Save(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, db := range []*kf.Engine{left, right, archive} {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	archive = open(dir)
+	recovered, err := m.Open(ctx, archive, resolvedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winner, _, err := recovered.Resolve(from, special); err != nil || winner != relation {
+		t.Fatal(winner, err)
+	}
+	partial, err := m.Open(ctx, archive, limitedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := partial.Resolve(from, special); !errors.Is(err, ErrAmbiguous) {
+		t.Fatal("lost untested rival", err)
+	}
+	changed := m
+	changed.Revision = "changed"
+	if _, err := changed.Open(ctx, archive, resolvedID); !errors.Is(err, belief.ErrInvalid) {
+		t.Fatal(err)
+	}
 	reopened, err := branch.Open(ctx, archive, "main")
 	if err != nil {
 		t.Fatal(err)

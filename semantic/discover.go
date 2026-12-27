@@ -21,9 +21,11 @@ type Candidate struct {
 }
 
 type Catalog struct {
-	Snapshot   string
-	Entities   []Entity
-	Candidates []Candidate
+	Domain      string
+	MinDistinct int
+	Snapshot    string
+	Entities    []Entity
+	Candidates  []Candidate
 }
 
 type column struct {
@@ -87,7 +89,7 @@ func (m Model) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 			groups[family].add(attrs)
 		}
 	}
-	out := Catalog{Snapshot: s.ID()}
+	out := Catalog{Snapshot: s.ID(), Domain: domain, MinDistinct: minDistinct}
 	// Invert distinct target values once. No Cartesian product of source rows.
 	type bucket struct {
 		endpoint Endpoint

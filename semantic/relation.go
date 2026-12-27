@@ -91,6 +91,8 @@ type Finding struct {
 // Study freezes the candidate set. A later discovery run may introduce
 // competitors that did not exist when this study was created.
 type Study struct {
+	archive   evidence.Archive
+	revision  string
 	discovery Catalog
 	findings  []Finding
 	snapshot  *evidence.Snapshot
@@ -119,7 +121,7 @@ func (m Model) Investigate(ctx context.Context, a evidence.Archive, s *evidence.
 	if err != nil {
 		return Study{}, err
 	}
-	out := Study{discovery: catalog, snapshot: s}
+	out := Study{discovery: catalog, snapshot: s, archive: a, revision: m.Revision}
 	for _, candidate := range catalog.Candidates[:min(limit, len(catalog.Candidates))] {
 		h, err := m.Hypothesis(candidate.Relation)
 		if err != nil {
@@ -191,7 +193,7 @@ func (s Study) Advance(ctx context.Context, snapshot *evidence.Snapshot) (Study,
 			return Study{}, nil, err
 		}
 	}
-	next := Study{discovery: s.discovery, snapshot: snapshot}
+	next := Study{discovery: s.discovery, snapshot: snapshot, archive: s.archive, revision: s.revision}
 	var impacts []belief.Impact
 	for _, f := range s.findings {
 		b, r, err := f.Belief.Advance(ctx, snapshot)
