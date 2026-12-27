@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,7 @@ type KVServer struct {
 	// memtable"的在途写。
 	cpMu       sync.RWMutex
 	writeCount atomic.Int64
+	closing    atomic.Bool
 }
 
 // NewKVServer 创建 KVServer，按运行模式初始化存储与持久化路径。
@@ -130,6 +132,9 @@ func (k *KVServer) Write(cmd Command) error {
 // 全程持 cpMu.RLock（与 checkpoint 的 Lock 互斥），确保 append 与 Put 两步之间
 // 不会被 checkpoint 抢入截断——否则会丢"已落 WAL 但尚未进 memtable"的在途写。
 func (k *KVServer) writeStandalone(cmd Command) error {
+	if k.closing.Load() {
+		return os.ErrClosed
+	}
 	k.cpMu.RLock()
 	err := k.applyStandalone(cmd)
 	k.cpMu.RUnlock()
@@ -146,13 +151,24 @@ func (k *KVServer) applyStandalone(cmd Command) error {
 	case CommandPut:
 		// 与 MemTable 一致，nil 为墓碑，非 nil 空切片为普通值。
 		if cmd.Value != nil {
-			return k.wal.AppendAndApply(storage.WALOpPut, cmd.Key, cmd.Value, k.applyRecord)
+			return k.wal.AppendAndApply(storage.WALOpPut, cmd.Key, cmd.Value, k.publishRecord)
 		}
 		fallthrough
 	case CommandDelete:
-		return k.wal.AppendAndApply(storage.WALOpDelete, cmd.Key, nil, k.applyRecord)
+		return k.wal.AppendAndApply(storage.WALOpDelete, cmd.Key, nil, k.publishRecord)
 	}
 	return nil
+}
+
+// publishRecord 只在 WAL 同步成功后执行。关库先封住 WAL，再关闭内存表。
+// 此时未能进入内存表的记录已由 WAL 接管，重开时重放，不应通知调用方重试。
+// 日志接收、写入和同步错误都在本回调之前返回，不能按此规则处理。
+func (k *KVServer) publishRecord(op uint8, key, value []byte) error {
+	err := k.applyRecord(op, key, value)
+	if err == os.ErrClosed && k.closing.Load() {
+		return nil
+	}
+	return err
 }
 
 // 实时发布和重放共享同一套操作语义。
@@ -186,11 +202,14 @@ func (k *KVServer) maybeCheckpoint() {
 // 快照，回收已落 SSTable 的历史 WAL，令 WAL 大小有界。standalone 专用；raft 模式
 // 无存储层 WAL，为 no-op。
 func (k *KVServer) Checkpoint() {
-	if k.wal == nil {
+	if k.wal == nil || k.closing.Load() {
 		return
 	}
 	k.cpMu.Lock()
 	defer k.cpMu.Unlock()
+	if k.closing.Load() {
+		return
+	}
 
 	live := k.storage.SnapshotLive()
 	records := make([]storage.WALRecord, len(live))
@@ -201,19 +220,21 @@ func (k *KVServer) Checkpoint() {
 		}
 		records[i] = storage.WALRecord{Op: op, Key: e.Key, Value: e.Value}
 	}
-	if err := k.wal.Rewrite(records); err != nil {
+	if err := k.wal.Rewrite(records); err != nil && !(err == os.ErrClosed && k.closing.Load()) {
 		slog.Error("WAL checkpoint rewrite failed", "error", err)
 	}
 }
 
-// Close 优雅停机：停止存储后台协程并关闭 standalone WAL（raft 模式 wal 为 nil）。
+// Close 不等待前台写入投影，允许从该回调内关闭。单机模式先停止接收并排空已提交给
+// WAL 的请求，再停止存储。不能持 cpMu 等待正在执行的写入或依赖它的 checkpoint。
 func (k *KVServer) Close() error {
 	var err error
-	if k.storage != nil {
-		err = k.storage.Close()
-	}
 	if k.wal != nil {
-		err = errors.Join(err, k.wal.Close())
+		k.closing.Store(true)
+		err = k.wal.Close()
+	}
+	if k.storage != nil {
+		err = errors.Join(err, k.storage.Close())
 	}
 	return err
 }
