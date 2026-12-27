@@ -58,7 +58,7 @@ func bridge(t *testing.T, domain, variant string, limit int) (semantic.Study, ev
 				j, k = 0, 0
 			}
 		}
-		put(&c, fmt.Sprintf("row:%d", i), fmt.Sprintf(`{"f":"M%d","g":"X%d"}`, j, 900-k))
+		put(&c, fmt.Sprintf("row:%d", i), fmt.Sprintf(`{"f":"M%d","g":"X%d","origin":"%s"}`, j, 900-k, domain))
 	}
 	ctx := context.Background()
 	snap, err := evidence.Capture(ctx, db, evidence.Scope{Name: "test", Until: 10}, a, b, c)
@@ -94,5 +94,38 @@ func TestConcept(t *testing.T) {
 	partial, _ := bridge(t, "orders", "", 1)
 	if _, err := partial.Concepts(context.Background(), member, account); err == nil {
 		t.Fatal("unverified path")
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, _ := bridge(t, "orders", "", 2)
+	check := func(state semantic.IdentityState, want error, peers ...semantic.Peer) semantic.Identity {
+		t.Helper()
+		got, err := s.Identify(ctx, member, account, "m:M0", peers...)
+		if got.State != state || err != want {
+			t.Fatal(got, err)
+		}
+		return got
+	}
+	check(semantic.Pending, nil)
+	peer := semantic.Peer{Left: member, Right: account, Domain: "registry", Position: "v1", Role: "owner", Ask: func(context.Context, semantic.Inquiry) (semantic.Study, error) {
+		t.Fatal("unexpected call")
+		return semantic.Study{}, nil
+	}}
+	check(semantic.Pending, semantic.ErrRedundant, peer, peer)
+	other := peer
+	other.Right = member
+	check(semantic.Pending, nil, other)
+	ask := func(variant string) semantic.Peer {
+		study, _ := bridge(t, peer.Domain, variant, 2)
+		p := peer
+		p.Ask = func(context.Context, semantic.Inquiry) (semantic.Study, error) { return study, nil }
+		return p
+	}
+	check(semantic.Pending, semantic.ErrCutMismatch, ask("stale"))
+	got := check(semantic.Conflicting, nil, ask("swap"))
+	if len(got.Evidence) != 2 || got.Evidence[1].Binding.Right.Key != "acct/X899" {
+		t.Fatal(got)
 	}
 }
