@@ -33,6 +33,10 @@ func Skill(ctx context.Context, s semantic.Study, left, right semantic.Family) (
 	if err != nil {
 		return a2a.Skill{}, err
 	}
+	return serve(s, left, right, id), nil
+}
+
+func serve(s semantic.Study, left, right semantic.Family, id string) a2a.Skill {
 	return a2a.Skill{ID: SkillID, Name: "Identity evidence", Description: "Request a pinned cross-source study for a family pair, scope, revision and bridge cursor.", Tags: []string{"semantic", "identity", "evidence"},
 		Run: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var q semantic.Inquiry
@@ -40,7 +44,7 @@ func Skill(ctx context.Context, s semantic.Study, left, right semantic.Family) (
 				return nil, a2a.ErrInvalidInput
 			}
 			return answer{q, id}, ctx.Err()
-		}}, nil
+		}}
 }
 
 // Remote resolves the returned ID against a caller-selected archive. The

@@ -30,15 +30,10 @@ func (s Study) Save(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	c := checkpoint{Revision: s.revision, Snapshot: s.snapshot.ID(), Discovery: s.discovery}
-	for _, f := range s.findings {
-		c.Evaluated = append(c.Evaluated, f.Belief.ID())
-	}
-	data, err := json.Marshal(c)
+	id, data, err := s.checkpoint()
 	if err != nil {
 		return "", err
 	}
-	id := temporal.HashPayload(data)
 	if err := immutable.Put(s.archive, prefix+id, id, data, "semantic"); err != nil {
 		return "", err
 	}
@@ -86,4 +81,17 @@ func (m Model) Open(ctx context.Context, a evidence.Archive, id string) (Study, 
 		out.findings = append(out.findings, Finding{candidate, b, b.NovelMatches()})
 	}
 	return out, nil
+}
+
+func (s Study) checkpoint() (string, []byte, error) {
+	c := checkpoint{Revision: s.revision, Snapshot: s.snapshot.ID(), Discovery: s.discovery}
+	for _, f := range s.findings {
+		c.Evaluated = append(c.Evaluated, f.Belief.ID())
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return "", nil, err
+	}
+	id := temporal.HashPayload(data)
+	return id, data, nil
 }

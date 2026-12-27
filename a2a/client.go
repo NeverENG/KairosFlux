@@ -40,28 +40,14 @@ func Call(ctx context.Context, client *http.Client, baseURL, skill string, input
 	}
 	req.Header.Set("A2A-Version", "1.0")
 	req.Header.Set("Content-Type", mediaType)
-	transport := *client
-	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := transport.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("a2a: HTTP status %d", res.StatusCode)
-	}
-	typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || typ != mediaType {
-		return errors.New("a2a: unexpected response type")
-	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	raw, err := exchange(client, req, mediaType)
 	if err != nil {
 		return err
 	}
 	var reply struct {
 		Message message `json:"message"`
 	}
-	if len(raw) > limit || json.Unmarshal(raw, &reply) != nil {
+	if json.Unmarshal(raw, &reply) != nil {
 		return errors.New("a2a: invalid response")
 	}
 	msg := reply.Message
@@ -73,4 +59,61 @@ func Call(ctx context.Context, client *http.Client, baseURL, skill string, input
 		return errors.New("a2a: invalid data part")
 	}
 	return json.Unmarshal(p.Data, output)
+}
+
+// Discover reads structured skill IDs at the configured origin. Remote
+// interface URLs are never followed or used as authority.
+func Discover(ctx context.Context, client *http.Client, baseURL string) ([]Skill, error) {
+	if client == nil {
+		return nil, ErrInvalidInput
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+CardPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := exchange(client, req, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	var card struct {
+		Skills []Skill `json:"skills"`
+	}
+	if err := json.Unmarshal(data, &card); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, s := range card.Skills {
+		if s.ID == "" || seen[s.ID] {
+			return nil, errors.New("a2a: invalid skill list")
+		}
+		seen[s.ID] = true
+	}
+	return card.Skills, nil
+}
+
+func exchange(client *http.Client, req *http.Request, expected string) ([]byte, error) {
+	const limit = 64 << 10
+	transport := *client
+	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := transport.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("a2a: HTTP status %d", res.StatusCode)
+	}
+	typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || typ != expected {
+		return nil, errors.New("a2a: unexpected response type")
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(raw) > limit {
+		return nil, errors.New("a2a: response exceeds 64 KiB")
+	}
+	return raw, nil
 }
