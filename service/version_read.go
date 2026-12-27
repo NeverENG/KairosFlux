@@ -32,3 +32,27 @@ func (k *KVServer) GetVersion(logical string, seq uint64) (temporal.Version, boo
 	v.Payload = bytes.Clone(v.Payload)
 	return v, true, nil
 }
+
+// CurrentVersion follows the published pointer and verifies its binding. A
+// version whose pointer write failed must not become visible as a branch head.
+func (k *KVServer) CurrentVersion(logical string) (temporal.Version, bool, error) {
+	raw, err := k.storage.Get([]byte(temporal.CurrentStorageKey(logical)))
+	if errors.Is(err, storage.ErrKeyNotFound) {
+		return temporal.Version{}, false, nil
+	}
+	if err != nil {
+		return temporal.Version{}, false, err
+	}
+	c, ok := temporal.DecodeCurrentValue(raw)
+	if !ok || c.Seq == 0 {
+		return temporal.Version{}, false, ErrCorruptVersion
+	}
+	v, found, err := k.GetVersion(logical, c.Seq)
+	if err != nil {
+		return temporal.Version{}, false, err
+	}
+	if !found || c.PayloadHash != v.PayloadHash() {
+		return temporal.Version{}, false, ErrCorruptVersion
+	}
+	return v, true, nil
+}

@@ -519,3 +519,8 @@ func (e *Engine) PutVersionedIf(logical string, expectedSeq uint64, payload []by
 
 // Derived looks up an optional digest-checked compaction result.
 func (e *Engine) Derived(id [32]byte) ([]byte, bool) { return e.kv.Derived(id) }
+
+// CurrentVersion reads the published version and checks the pointer digest.
+func (e *Engine) CurrentVersion(logical string) (Version, bool, error) {
+	return e.kv.CurrentVersion(logical)
+}

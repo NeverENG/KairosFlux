@@ -60,3 +60,23 @@ func TestGetVersionAfterCompaction(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentVersionRequiresPublishedPointer(t *testing.T) {
+	kv := setupTemporalTest(t)
+	if _, err := NewTemporalStore(kv).PutVersioned("head", []byte("one"), 1, "test", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.storage.Put([]byte(temporal.VersionStorageKey("head", 2)), temporal.EncodeVersionValue(2, []byte("orphan"))); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := kv.CurrentVersion("head"); err != nil || !ok || v.Seq != 1 {
+		t.Fatal(v, err)
+	}
+	bad := temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: 2, PayloadHash: temporal.HashPayload([]byte("other"))})
+	if err := kv.storage.Put([]byte(temporal.CurrentStorageKey("head")), bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := kv.CurrentVersion("head"); ok || !errors.Is(err, ErrCorruptVersion) {
+		t.Fatal(err)
+	}
+}
