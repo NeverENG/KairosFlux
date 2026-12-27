@@ -1,0 +1,109 @@
+# KFP 006 · 从实际读取到增量失效传播
+
+实验性嵌入式 API。延续 [跨源快照](004-evidence-snapshots.md) 和 [持久化摘要](005-persistent-summary.md)。
+
+一份报告引用了“信号出现后得到确认”的判断和两条原始记录。行情源把确认记录重新发布了一次，版本号变了，字节没变。使用判断做筛选的因子可以继续使用缓存，显示原始引用的报告需要更新。两者读取同一个画像，但对修订的反应不同。
+
+## 1. 让一次读取决定下一次失效
+
+规则在执行中通过 dependency.View 读入数据。内核记录这一次真正读取的地址，维护从地址到规则的反向索引。规则没有读取的字段不会触发该规则。
+
+| 读取 | 触发条件 |
+| --- | --- |
+| Payload(source, key) | 新增、撤回或内容摘要变化 |
+| Pin(source, key) | 精确版本身份变化，包括相同内容重新发布 |
+| Keys(source) | 该源的键集合变化 |
+| Complete(source) | 该源的完整性声明变化 |
+| Position(source) | 上游游标变化 |
+| Projected(alias, field) | 外部投影字段出现、消失或字节变化 |
+| Get(rule, field) | 前置规则的一个输出字段出现、消失或字节变化 |
+
+缺失也会建立依赖。存在但长度为零的字段与缺失字段有区别。已知源上的缺键可以等待补录，未声明的源会使计算失败。枚举键只订阅集合，处理内容时应继续调用 Payload。涉及“不存在”的业务结论还应读取 Complete，覆盖不足时由规则表达不确定性。
+
+## 2. 传播和停止
+
+每次刷新都从一个不可变分支出发。图按以下顺序执行。
+
+1. Snapshot.Diff 产生精确版本差分。按源比较覆盖和游标，按字段比较投影。
+2. 通过旧反向索引，只把直接读取变化字段的规则加入最小堆。规则注册顺序必须满足拓扑顺序。自引用、前向读取及未知前置规则会使整批失败。
+3. 规则从新分支读取已经更新的前置输出。多条路径汇合时保留所有直接原因，只运行一次。
+4. 比较旧输出与新输出。只传播变化字段。记录了执行但 Changed 为空，表示在此停止。
+5. 单独比较旧读取集与新读取集。即使输出完全相同，也要移除过期的边并建立新边。
+
+例如规则根据配置从 A 切换到 B，二者当前值恰好都是 7。下游消费者无需重新计算。下一次 A 变化不再触发该规则，B 变化会触发。只比较输出而保留旧读取集，会在后续修订中产生错误缓存。
+
+Graph.Reads 可查询一个结果的直接依据，Graph.Subscribers 可反查一个地址的直接读者。Report.Steps 按执行顺序列出 Rule、Causes、Changed。Reused 只统计完全未执行的规则。直接原因沿 Output 地址向前追溯可解释整条传播路径。因子执行错误或上下文取消时，不发布半完成的新图。旧图可以继续读取或推进另一条分支。
+
+## 3. 画像的四个观察面
+
+Index.Project 可以为通用图导出一个命名分组。Index.Track 把一份画像和下游图绑定，统一推进和恢复。
+
+| 字段 | 内容 |
+| --- | --- |
+| value | true、false 或 unknown |
+| witness | 确定和可能两条见证路径的 JSON |
+| complete | 当前窗口的整体覆盖声明 |
+| proof | 当前证明的 SHA-256 指纹 |
+
+肯定结论的 proof 绑定确定匹配路径，否定或未知结论还依赖窗口内全部版本和覆盖声明。指纹包含分组、规则版本、步骤及窗口。它标识当前选用的证明。更早的匹配替换了首选见证时，旧证明仍可能成立。需要判断旧证明是否已失效时，应查看 Profile.Groups[group].ProofInvalidated。
+
+修订按旧事件和新事件定位分组。内容相同的版本替换复用解码结果，动作相同的区间复用 Summary 并重绑版本。只有覆盖发生变化时直接使用现有路径长度重新判断。即便绑定的分组从未出现过，完整性下降也会把其 False 更新为 Unknown。
+
+### 接入示例
+
+假定 index 已由 profile.Build 产生，next 是调用方选择的新快照。规则的返回值应具有稳定的字节表示。
+
+```go
+groups := map[string]profile.Group{
+    "signal": {Subject: "asset:42"},
+}
+rules := []dependency.Rule{
+    {
+        ID: "filter", Revision: "v1",
+        Eval: func(ctx context.Context, v *dependency.View) (dependency.Fields, error) {
+            value, ok := v.Projected("signal", "value")
+            if !ok { return nil, dependency.ErrInvalid }
+            return dependency.Fields{"decision": value}, nil
+        },
+    },
+    {
+        ID: "citation", Revision: "v1",
+        Eval: func(ctx context.Context, v *dependency.View) (dependency.Fields, error) {
+            decision, _ := v.Get("filter", "decision")
+            if string(decision) != "true" { return dependency.Fields{}, nil }
+            path, _ := v.Projected("signal", "witness")
+            return dependency.Fields{"evidence": path}, nil
+        },
+    },
+}
+tracker, err := index.Track(ctx, groups, rules...)
+if err != nil { return err }
+updated, report, err := tracker.Refresh(ctx, next)
+if err != nil { return err }
+receipt, err := updated.Save(ctx, db)
+if err != nil { return err }
+
+// 保存 receipt。重启后使用相同的规则定义和分组绑定。
+restored, err := profile.RestoreTracker(ctx, db, receipt, def, groups, rules...)
+if err != nil { return err }
+```
+
+不使用画像时，直接调用 dependency.Build(ctx, dependency.Input{Snapshot: snap}, rules...)。多个画像或其他计算引擎可以在同一 Input.Projections 中发布同一快照的不同字段集合。每次刷新提供完整投影，省略已有字段表示撤回。投影别名必须唯一。
+
+## 4. 持久化与边界
+
+Graph.Save 通过现有版本化存储把输出与实际读取集封存到 kf:dependency:v1: 前缀。Graph.Restore 校验快照 ID、投影摘要、规则名称、版本及顺序，恢复正向边并重建反向索引，过程中不执行规则。Tracker.Save 成功后返回快照、画像、依赖图三个 ID。应保留同一归档中的原始快照并持久保存这张回执。各记录分别写入，失败可能留下孤立记录。
+
+- 规则必须是确定性、无外部副作用的函数。View 只在本次同步计算内有效。读取系统时间、网络、闭包内的可变配置等不会自动登记。应先将这些输入版本化。实现变化需提升 Revision 并重建。
+- 模型调用、通知、交易等外部执行不在规则回调中进行。可以由上层消费已成功发布的差分。当前需主动调用 Refresh，没有后台订阅服务。
+- 规则执行按需进行。快照 Diff 仍线性比较清单，Tracker 的画像和图分别校验差分。更新时会复制部分映射与节点数组，检查已绑定的投影，非肯定证明可能遍历整组记录。检查点仍整图保存。不能从未执行规则的比例推导端到端加速比。
+
+## 5. 复验
+
+```sh
+go test ./dependency -count=1
+go test ./profile -run TestTrackedProfileAfterRestart -v
+go test -race ./dependency ./profile ./evidence ./service
+```
+
+固定种子的 300 轮随机修订逐轮比较全部节点输出、读取集和反向索引。嵌入式重启测试绑定五个规则，依次验证同内容换版本、结论翻转、否定证明输入增加、覆盖下降和仅游标前进。每步分别执行 2、3、1、4、0 个规则。
