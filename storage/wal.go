@@ -63,6 +63,7 @@ type WAL struct {
 	closeCh   chan struct{}
 	done      chan struct{} // flushLoop 退出后关闭
 	once      sync.Once
+	closeErr  error
 }
 
 // NewWAL 打开（或创建）WAL 文件，以追加模式准备写入，并启动 group commit flushLoop。
@@ -107,12 +108,12 @@ func RecoverWAL(path string, apply func(uint8, []byte, []byte) error) (*WAL, err
 
 // Close 停止 flushLoop（其会先排空已投递的请求）并关闭底层文件。
 func (w *WAL) Close() error {
-	w.once.Do(func() { close(w.closeCh) })
-	<-w.done
-	if w.file != nil {
-		return w.file.Close()
-	}
-	return nil
+	w.once.Do(func() {
+		close(w.closeCh)
+		<-w.done
+		w.closeErr = w.file.Close()
+	})
+	return w.closeErr
 }
 
 // Append 追加一条记录，返回时该记录已随所在批次一起 fsync 落盘。
@@ -122,8 +123,13 @@ func (w *WAL) Append(op uint8, key, value []byte) error {
 		return err
 	}
 	req := &walReq{op: op, key: key, value: value, done: make(chan error, 1)}
-	w.reqCh <- req
-	return <-req.done
+	select {
+	case w.reqCh <- req:
+		// Once admitted, only the commit result can settle this request.
+		return <-req.done
+	case <-w.closeCh:
+		return os.ErrClosed
+	}
 }
 
 // Rewrite 把 WAL 内容整体替换为 records（截断后重写并 fsync），用于 checkpoint 自清洁。
@@ -136,12 +142,17 @@ func (w *WAL) Rewrite(records []WALRecord) error {
 		}
 	}
 	rw := &walRewrite{records: records, done: make(chan error, 1)}
-	w.rewriteCh <- rw
-	return <-rw.done
+	select {
+	case w.rewriteCh <- rw:
+		return <-rw.done
+	case <-w.closeCh:
+		return os.ErrClosed
+	}
 }
 
 // flushLoop 是文件的唯一写者：阻塞等到第一个请求后，非阻塞排空当前队列凑成一批，
-// 全部写入后只 fsync 一次，再把结果回传给整批。收到关闭信号时排空剩余请求后退出。
+// 全部写入后只 fsync 一次，再把结果回传给整批。两个投递通道均无缓冲，
+// 每次回到 select 时所有已接收请求均已回复。关闭时尚未投递的请求由 closeCh 唤醒。
 func (w *WAL) flushLoop() {
 	defer close(w.done)
 	batch := make([]*walReq, 0, walMaxBatch)
@@ -151,15 +162,10 @@ func (w *WAL) flushLoop() {
 			batch = append(batch[:0], first)
 			w.drainInto(&batch)
 			w.commit(batch)
+			clear(batch)
 		case rw := <-w.rewriteCh:
 			rw.done <- w.doRewrite(rw.records)
 		case <-w.closeCh:
-			// 排空关闭前已投递的请求，避免其永久阻塞在 <-done。
-			batch = batch[:0]
-			w.drainInto(&batch)
-			if len(batch) > 0 {
-				w.commit(batch)
-			}
 			return
 		}
 	}
