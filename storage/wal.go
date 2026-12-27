@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 // WAL 操作码
@@ -76,6 +77,7 @@ type WAL struct {
 	done      chan struct{} // flushLoop 退出后关闭
 	once      sync.Once
 	closeErr  error
+	synced    atomic.Uint64
 
 	// 仅记录还在发布的物理键。commit 按日志顺序登记，调用方在锁外应用。
 	publishMu sync.Mutex
@@ -131,6 +133,10 @@ func (w *WAL) Close() error {
 	})
 	return w.closeErr
 }
+
+// SyncedBatches counts successful append syncs since opening this WAL.
+// It excludes recovery, checkpoint rewrites and failed syncs.
+func (w *WAL) SyncedBatches() uint64 { return w.synced.Load() }
 
 // Append 追加一条记录，返回时该记录已随所在批次一起 fsync 落盘。
 // 删除墓碑用 op=WALOpDelete、value 传 nil。
@@ -282,6 +288,9 @@ func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 	}
 	if err == nil {
 		err = w.file.Sync()
+		if err == nil {
+			w.synced.Add(1)
+		}
 	}
 	for _, r := range batch {
 		// 在唤醒调用者之前连接同键前驱，覆盖批内与跨批写入。
