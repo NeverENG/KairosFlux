@@ -15,6 +15,7 @@ package storage
 // 由表数界定，与并发扫描数无关。
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -232,10 +233,7 @@ func TestScanRange_FDErrorPathNoLeak(t *testing.T) {
 // 删除路径在迭代器引用释放前不得真正关闭句柄（否则并发扫描读到一半被掐断）；
 // 引用归零后句柄关闭、缓存剔除，路径不可再开。
 func TestFDCacheRefLifecycle(t *testing.T) {
-	base := testFDCount()
-	if base < 0 {
-		t.Skip("无 /dev/fd，句柄计数不可用")
-	}
+	// 只检查本表持有的真实文件和引用。其他测试的文件可能正由 GC 关闭。
 	dir := t.TempDir()
 	ss := NewSSTable(Options{Dir: dir})
 	if err := ss.WriteToSSTable([]LogEntry{entry("k1", "v1")}); err != nil {
@@ -248,8 +246,8 @@ func TestFDCacheRefLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := testFDCount(); got != base+1 {
-		t.Fatalf("openRef 后句柄数 = %d, want %d（+1）", got, base+1)
+	if e := ss.fdCache[path]; len(ss.fdCache) != 1 || e == nil || e.f != f || e.refs != 1 || e.removed {
+		t.Fatal("expected one live reference")
 	}
 
 	// 删除序列（与 DeleteSSTable 一致）：先 unlink，再 closeFile。此时引用未释放，
@@ -258,8 +256,8 @@ func TestFDCacheRefLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ss.closeFile(path)
-	if got := testFDCount(); got != base+1 {
-		t.Fatalf("closeFile 后句柄数 = %d, want %d（引用未释放不得关闭）", got, base+1)
+	if e := ss.fdCache[path]; e == nil || !e.removed || e.refs != 1 {
+		t.Fatal("removed file must stay pinned")
 	}
 	if _, err := f.ReadAt([]byte{0}, 0); err != nil {
 		t.Fatalf("未释放的共享句柄应仍可读: %v", err)
@@ -267,15 +265,15 @@ func TestFDCacheRefLifecycle(t *testing.T) {
 
 	// 引用释放：句柄关闭、缓存剔除。
 	ss.closeRef(path)
-	if got := testFDCount(); got != base {
-		t.Fatalf("closeRef 后句柄数 = %d, want %d（应已关闭）", got, base)
+	if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) || len(ss.fdCache) != 0 {
+		t.Fatalf("expected closed and evicted file: %v", err)
 	}
 
 	// 已删除路径不可再开（等价 os.Open ENOENT）。
 	if _, err := ss.openRef(path); err == nil {
 		t.Fatal("已删除文件的 openRef 应失败")
 	}
-	if got := testFDCount(); got != base {
-		t.Fatalf("openRef 失败后句柄数 = %d, want %d（错误路径不得新增句柄）", got, base)
+	if len(ss.fdCache) != 0 {
+		t.Fatal("failed open inserted a handle")
 	}
 }
