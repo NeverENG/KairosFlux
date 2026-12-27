@@ -172,8 +172,16 @@ func writeTail(w io.Writer, blocks []blockMeta, keys [][]byte, indexStart int64)
 	return pb, nil
 }
 
-// cacheBloom 将过滤器写入缓存（应在 file.Sync() 成功后调用）。
+// MergeSSTable publishes an additional table without retiring its inputs.
 func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableMeta {
+	meta := ss.buildMerged(files, targetLevel)
+	if meta != nil {
+		ss.addMerged(meta, files[len(files)-1], nil)
+	}
+	return meta
+}
+
+func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMeta {
 	if len(files) == 0 {
 		return nil
 	}
@@ -327,7 +335,6 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 
 	derived.publish()
 	terms.publish()
-	ss.addMerged(newMeta, newest)
 	compactionBytesWritten.Add(info.Size())
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", info.Size())
 

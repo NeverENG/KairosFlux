@@ -534,15 +534,15 @@ func (m *Engine) CompactSSTable(startLevel int) {
 
 		slog.Info("compacting level", "level", level, "files", len(files))
 
-		newMeta := m.sst.MergeSSTable(files, level+1)
+		newMeta := m.sst.buildMerged(files, level+1)
 		if newMeta == nil {
 			slog.Error("failed to merge level", "level", level)
 			continue
 		}
 
+		m.sst.addMerged(newMeta, files[len(files)-1], files)
 		for _, meta := range files {
 			m.sst.DeleteSSTable(meta)
-			m.sst.RemoveMeta(meta)
 		}
 
 		slog.Info("level compaction completed", "level", level)

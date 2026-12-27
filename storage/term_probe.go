@@ -154,9 +154,11 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 // Capture memory and metadata together. File retirement is excluded only
 // until handles are pinned. Losing a sidecar afterwards is just a cache miss.
 func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]byte, error) {
-	m.fileMu.Lock()
-	defer m.fileMu.Unlock()
 	m.mu.RLock()
+	// Compaction builds outside this lock. Publishing the replacement
+	// must wait for all readers of the old metadata to acquire file refs.
+	m.sst.mu.RLock()
+	defer m.sst.mu.RUnlock()
 	p.view = termView{m.sst.snapshot.Load(), m.termEpoch}
 	var metas []*SSTableMeta
 	if p.view.tables != nil {

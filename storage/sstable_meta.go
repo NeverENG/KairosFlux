@@ -179,7 +179,12 @@ func (ss *SSTable) DeleteSSTable(meta *SSTableMeta) {
 }
 
 // The merged table shadows its inputs, never a newer concurrent flush.
-func (ss *SSTable) addMerged(meta, newest *SSTableMeta) {
+// Publish the replacement and remove all retired inputs in one snapshot.
+func (ss *SSTable) addMerged(meta, newest *SSTableMeta, retire []*SSTableMeta) {
+	removed := make(map[*SSTableMeta]bool, len(retire))
+	for _, input := range retire {
+		removed[input] = true
+	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	at := slices.Index(ss.metas, newest)
@@ -187,6 +192,9 @@ func (ss *SSTable) addMerged(meta, newest *SSTableMeta) {
 		ss.metas = append(ss.metas, meta)
 	} else {
 		ss.metas = slices.Insert(ss.metas, at+1, meta)
+	}
+	if len(removed) > 0 {
+		ss.metas = slices.DeleteFunc(ss.metas, func(m *SSTableMeta) bool { return removed[m] })
 	}
 	ss.publishMetas()
 }
