@@ -83,58 +83,9 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 	for _, t := range terms {
 		p.want.add(t)
 	}
-	tables, mem, err := p.pin(ctx, m)
-	defer func() {
-		for _, t := range tables {
-			m.sst.closeRef(t.path)
-		}
-	}()
+	next, err := p.collect(ctx, m, prev, revision)
 	if err != nil {
 		return nil, p.stats, err
-	}
-	skip := prev.reuse(tables)
-	p.stats.ReusedTables = skip
-	if skip > 0 {
-		p.hits = maps.Clone(prev.hits)
-	}
-	if err := m.scanCandidates(ctx, &p, tables[skip:], revision); err != nil {
-		return nil, p.stats, err
-	}
-	var next termPrefix
-	if prev != nil {
-		next.hits = retain(p.hits)
-		if next.hits != nil {
-			for _, t := range tables {
-				next.files = append(next.files, t.meta)
-			}
-		}
-	}
-	for _, row := range mem {
-		if row.candidate {
-			p.hits[string(row.key)] = row.value
-		} else if len(p.hits) != 0 {
-			delete(p.hits, string(row.key))
-		}
-	}
-	if project.Anchor != nil && len(p.hits) > 0 {
-		p.anchors = map[string][]byte{}
-		for k := range p.hits {
-			p.anchors[project.Anchor([]byte(k))] = nil
-		}
-		start := prev.anchorStart(skip, p.anchors)
-		for _, t := range tables[start:] {
-			if err := p.scan(ctx, t, revision); err != nil {
-				return nil, p.stats, err
-			}
-		}
-		if next.hits != nil {
-			next.anchors = retain(p.anchors)
-		}
-		for _, row := range mem {
-			if _, exists := p.anchors[string(row.key)]; exists {
-				p.anchors[string(row.key)] = row.value
-			}
-		}
 	}
 	out, err := p.verify(ctx, terms, maxRows)
 	if err == errVerifiedOverflow && prev != nil {
@@ -155,6 +106,96 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 		*prev = next
 	}
 	return out, p.stats, nil
+}
+
+// A revision can change visibility without changing any sorted table.
+// Try the retained disk rows first. An uncovered anchor requires a fresh
+// cut with pinned files; never mix the two memory generations.
+func (p *probe) collect(ctx context.Context, m *Engine, prev *termPrefix, revision string) (termPrefix, error) {
+	if prev != nil && len(prev.files) > 0 {
+		_, mem, err := p.capture(ctx, m, prev.files)
+		if err != nil {
+			return termPrefix{}, err
+		}
+		if mem != nil {
+			p.hits = maps.Clone(prev.hits)
+			p.overlayHits(mem)
+			if len(p.anchors) == 0 || prev.anchorStart(len(prev.files), p.anchors) > 0 {
+				p.stats.ReusedTables = len(prev.files)
+				p.overlayAnchors(mem)
+				return termPrefix{files: prev.files, hits: prev.hits, anchors: prev.anchors}, nil
+			}
+			p.hits, p.anchors = map[string][]byte{}, nil
+		}
+	}
+	tables, mem, err := p.pin(ctx, m)
+	defer func() {
+		for _, t := range tables {
+			m.sst.closeRef(t.path)
+		}
+	}()
+	if err != nil {
+		return termPrefix{}, err
+	}
+	skip := prev.reuse(tables)
+	p.stats.ReusedTables = skip
+	if skip > 0 {
+		p.hits = maps.Clone(prev.hits)
+	}
+	if err := m.scanCandidates(ctx, p, tables[skip:], revision); err != nil {
+		return termPrefix{}, err
+	}
+	var next termPrefix
+	if prev != nil {
+		next.hits = retain(p.hits)
+		if next.hits != nil {
+			next.files = make([]*SSTableMeta, len(tables))
+			for j, t := range tables {
+				next.files[j] = t.meta
+			}
+		}
+	}
+	p.overlayHits(mem)
+	if len(p.anchors) > 0 {
+		start := prev.anchorStart(skip, p.anchors)
+		for _, t := range tables[start:] {
+			if err := p.scan(ctx, t, revision); err != nil {
+				return termPrefix{}, err
+			}
+		}
+		if next.hits != nil {
+			next.anchors = retain(p.anchors)
+		}
+		p.overlayAnchors(mem)
+	}
+	return next, nil
+}
+
+func (p *probe) overlayHits(mem []termRow) {
+	for _, row := range mem {
+		if row.candidate {
+			p.hits[string(row.key)] = row.value
+		} else if len(p.hits) != 0 {
+			delete(p.hits, string(row.key))
+		}
+	}
+	if p.project.Anchor != nil && len(p.hits) > 0 {
+		p.anchors = map[string][]byte{}
+		for k := range p.hits {
+			p.anchors[p.project.Anchor([]byte(k))] = nil
+		}
+	}
+}
+
+func (p *probe) overlayAnchors(mem []termRow) {
+	if len(p.anchors) == 0 {
+		return
+	}
+	for _, row := range mem {
+		if _, exists := p.anchors[string(row.key)]; exists {
+			p.anchors[string(row.key)] = row.value
+		}
+	}
 }
 
 // If candidates outnumber anchors at least two to one, probe the candidate set by the
@@ -256,6 +297,12 @@ func (p *probe) verify(ctx context.Context, terms []string, maxRows int) ([]LogE
 // Capture memory and metadata together. File retirement is excluded only
 // until handles are pinned. Losing a sidecar afterwards is just a cache miss.
 func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, error) {
+	return p.capture(ctx, m, nil)
+}
+
+// With a non-empty prefix, only snapshot memory on an exact layout match.
+// A nil memory slice means a layout miss. An empty cut is non-nil.
+func (p *probe) capture(ctx context.Context, m *Engine, files []*SSTableMeta) ([]termTable, []termRow, error) {
 	m.mu.RLock()
 	if m.closed {
 		m.mu.RUnlock()
@@ -267,6 +314,10 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, err
 	defer m.sst.mu.RUnlock()
 	p.view = m.termView()
 	metas := m.sst.Metas()
+	if len(files) > 0 && !slices.Equal(files, metas) {
+		m.mu.RUnlock()
+		return nil, nil, nil
+	}
 	var size int
 	for _, sl := range []*SkipList{m.dirty, m.active} {
 		if sl != nil {
@@ -291,7 +342,10 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, err
 	}
 	p.stats.MemoryRows = len(mem)
 	m.mu.RUnlock()
-	var tables []termTable
+	if len(files) > 0 {
+		return nil, mem, nil
+	}
+	tables := make([]termTable, 0, len(metas))
 	for _, meta := range metas {
 		if err := ctx.Err(); err != nil {
 			return tables, nil, err
