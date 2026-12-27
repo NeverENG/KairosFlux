@@ -38,6 +38,7 @@ func term(parts ...string) string {
 func (i Index) Projection() storage.Projection {
 	return storage.Projection{
 		Revision: i.revision,
+		Target:   temporal.CurrentTarget,
 		Terms: func(k, v []byte, emit func(string)) error {
 			logical, seq, ok := temporal.ParseVersionStorageKey(string(k))
 			if !ok || seq == 0 {

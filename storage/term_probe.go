@@ -140,6 +140,38 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 	return out, p.stats, nil
 }
 
+// If candidates outnumber anchors at least two to one, probe the candidate set by the
+// current keys before sorting. Never prune the retained prefix: a later
+// anchor update can make any historical candidate visible again.
+func (p *probe) verificationKeys(ctx context.Context) ([]string, error) {
+	if p.project.Target != nil && len(p.anchors) > 0 && len(p.anchors) <= len(p.hits)/2 {
+		keys := make([]string, 0, len(p.anchors))
+		for anchor, raw := range p.anchors {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			key, ok := p.project.Target(anchor, raw)
+			if !ok || p.project.Anchor([]byte(key)) != anchor {
+				return p.allKeys(), nil
+			}
+			if _, hit := p.hits[key]; hit {
+				keys = append(keys, key)
+			}
+		}
+		p.stats.HiddenRows += len(p.hits) - len(keys)
+		return keys, nil
+	}
+	return p.allKeys(), nil
+}
+
+func (p *probe) allKeys() []string {
+	keys := make([]string, 0, len(p.hits))
+	for k := range p.hits {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
 func (p *probe) verify(ctx context.Context, terms []string, maxRows int) ([]LogEntry, error) {
 	if len(p.hits) == 0 {
 		return nil, nil
@@ -148,9 +180,9 @@ func (p *probe) verify(ctx context.Context, terms []string, maxRows int) ([]LogE
 	for _, term := range terms {
 		lastSeen[term] = 0
 	}
-	keys := make([]string, 0, len(p.hits))
-	for k := range p.hits {
-		keys = append(keys, k)
+	keys, err := p.verificationKeys(ctx)
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(keys)
 	// Stamp each requested term once per verified row. A signature hit

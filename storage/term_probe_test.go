@@ -397,3 +397,73 @@ func TestCursorRowLimit(t *testing.T) {
 		t.Fatal(rows, stats, err)
 	}
 }
+
+func TestTermTargetRetainsHistory(t *testing.T) {
+	p := wordIndex()
+	p.Anchor = func(k []byte) string { return string(k[:1]) + "-head" }
+	expectedErr := errors.New("untrusted anchor")
+	var calls int
+	p.Visible = func(k, v, head []byte) (bool, error) {
+		calls++
+		if string(head) == "bad" {
+			return false, expectedErr
+		}
+		return string(k) == string(head), nil
+	}
+	p.Target = func(anchor string, head []byte) (string, bool) {
+		if len(head) == 0 || string(head) == "bad" {
+			return "", false
+		}
+		return string(head), true
+	}
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	put := func(key, value string) {
+		t.Helper()
+		if err := db.Put([]byte(key), []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"a1", "a2", "a3", "b1", "b2", "b3"} {
+		put(key, "hit")
+	}
+	put("a-head", "a2")
+	put("b-head", "b1")
+	db.Flush()
+	cursor := db.TrackTerms(p.Revision, "hit")
+	check := func(wantCalls int, want ...string) {
+		t.Helper()
+		calls = 0
+		rows, stats, err := cursor.ReadLimit(t.Context(), 2)
+		if err != nil || len(rows) != len(want) || calls != wantCalls || stats.HiddenRows != 6-len(want) {
+			t.Fatal(err, rows, calls, stats)
+		}
+		for i, r := range rows {
+			if string(r.Key) != want[i] {
+				t.Fatal(rows)
+			}
+		}
+	}
+	check(2, "a2", "b1")
+	put("a-head", "a1")
+	check(2, "a1", "b1")
+	put("b-head", "b9")
+	check(1, "a1")
+	// A target from the wrong group cannot hijack another group's hit.
+	put("b-head", "a1")
+	check(6, "a1")
+	put("a-head", "bad")
+	if rows, _, err := cursor.Read(t.Context()); !errors.Is(err, expectedErr) || rows != nil {
+		t.Fatal(rows, err)
+	}
+	put("a-head", "a3")
+	put("b-head", "b2")
+	if rows, _, err := cursor.ReadLimit(t.Context(), 1); err != ErrRowLimit || rows != nil {
+		t.Fatal(rows, err)
+	}
+	check(2, "a3", "b2")
+	if err := db.Delete([]byte("a-head")); err != nil {
+		t.Fatal(err)
+	}
+	check(6, "b2")
+}

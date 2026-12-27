@@ -18,6 +18,11 @@ type Projection struct {
 	Anchor  func(key []byte) string
 	Visible func(key, value, anchor []byte) (bool, error)
 	Terms   func(key, value []byte, emit func(string)) error
+	// Target optionally inverts a single-target Anchor. A true result asserts
+	// that all other keys under this anchor are invisible without error.
+	// False falls back to Visible on each candidate. A target must still
+	// pass both Visible and exact term verification.
+	Target func(anchorKey string, anchor []byte) (string, bool)
 }
 
 func (p Projection) enabled() bool {

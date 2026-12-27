@@ -93,6 +93,20 @@ func IsCurrentStorageKey(storageKey string) bool {
 	return strings.HasSuffix(storageKey, currentSuffix) && len(storageKey) > len(currentSuffix)
 }
 
+// CurrentTarget returns the only physical version a valid pointer can publish.
+// This is a candidate hint. The reader must still verify the target payload.
+func CurrentTarget(key string, raw []byte) (string, bool) {
+	logical, ok := strings.CutSuffix(key, currentSuffix)
+	if !ok || logical == "" {
+		return "", false
+	}
+	cur, ok := DecodeCheckedCurrent(raw)
+	if !ok {
+		return "", false
+	}
+	return VersionStorageKey(logical, cur.Seq), true
+}
+
 // VersionStorageKeyLowerBound/VersionStorageKeyUpperBound 返回某逻辑键全部版本
 // 存储键的闭区间扫描边界（seq 从 0 到 uint64 最大值），供 LIST_VERSIONS/
 // GET_AS_OF/REPLAY_FINGERPRINT 按 [start,end] 精确圈定该逻辑键的版本键、不
