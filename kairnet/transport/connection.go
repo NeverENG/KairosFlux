@@ -125,10 +125,27 @@ type Connection struct {
 	property     map[string]any
 	propertyLock sync.RWMutex
 
-	// 构造时从全局配置快照的几项策略，避免在每帧读取路径上访问可变全局状态。
-	maxPackageSize uint32
-	// readTimeout<=0 表示不设读超时（不建议，见 NewConnection 的默认值来源）。
-	readTimeout time.Duration
+	limits Limits
+}
+
+// Limits 固定单个监听实例的连接策略，连接建立后不再访问全局配置。
+type Limits struct {
+	maxPackageSize            uint32
+	queueSize                 uint32
+	readTimeout, writeTimeout time.Duration
+}
+
+func LimitsFromConfig(cfg *config.GlobalConfig) Limits {
+	writeMs := cfg.ConnWriteTimeoutMs
+	if writeMs <= 0 {
+		writeMs = cfg.ConnReadTimeoutMs
+	}
+	return Limits{
+		maxPackageSize: cfg.MaxPackageSize,
+		queueSize:      cfg.MaxMsgChanLen,
+		readTimeout:    time.Duration(cfg.ConnReadTimeoutMs) * time.Millisecond,
+		writeTimeout:   time.Duration(writeMs) * time.Millisecond,
+	}
 }
 
 // NewConnection 构造一个连接并注册进 registry。onFrame 是分派回调（见
@@ -137,6 +154,20 @@ type Connection struct {
 // 注释），同样可为 nil——nil 时本连接永远不会切换到 v2，行为与 v2 协商
 // 能力不存在时完全一致。
 func NewConnection(
+	conn *net.TCPConn,
+	connID uint32,
+	registry ConnRegistry,
+	onFrame func(msg *codec.Message, conn handler.Conn),
+	connStartFunc func(conn handler.Conn),
+	connStopFunc func(conn handler.Conn),
+	negotiateFunc func(msg *codec.Message, conn handler.Conn) (respond []byte, switchToV2 bool),
+	onFrameV2 func(msg *codec.MessageV2, conn handler.Conn),
+) *Connection {
+	return LimitsFromConfig(config.G).NewConnection(conn, connID, registry, onFrame, connStartFunc, connStopFunc, negotiateFunc, onFrameV2)
+}
+
+// NewConnection 在注册之前固定连接的读写预算、队列容量和帧上限。
+func (l Limits) NewConnection(
 	conn *net.TCPConn,
 	connID uint32,
 	registry ConnRegistry,
@@ -160,11 +191,10 @@ func NewConnection(
 		idle:          make(chan struct{}, 1),
 		writerDone:    make(chan struct{}),
 		msgChan:       make(chan []byte, 10), // 高优通道加小缓冲，避免硬阻塞
-		msgBuffChan:   make(chan []byte, config.G.MaxMsgChanLen),
+		msgBuffChan:   make(chan []byte, l.queueSize),
 		property:      make(map[string]any), // 必须初始化，否则 SetProperty 写 nil map 会 panic
 
-		maxPackageSize: config.G.MaxPackageSize,
-		readTimeout:    time.Duration(config.G.ConnReadTimeoutMs) * time.Millisecond,
+		limits: l,
 	}
 	c.Registry.Add(c)
 	return c
@@ -216,12 +246,12 @@ const connReadBufSize = 16 << 10
 // 的慢客户端/恶意连接，此前完全没有任何超时，这类连接会永久占住一个 goroutine
 // 与一个 MaxConn 名额。
 func (c *Connection) resetReadDeadline() {
-	if c.readTimeout <= 0 {
+	if c.limits.readTimeout <= 0 {
 		return
 	}
 	// SetReadDeadline 失败通常意味着连接已不可用，留给随后的 Read 调用返回错误
 	// 处理，这里不需要额外处理错误——设置失败不代表读取一定失败，静默忽略即可。
-	_ = c.Conn.SetReadDeadline(time.Now().Add(c.readTimeout))
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.limits.readTimeout))
 }
 
 func (c *Connection) StartReader() {
@@ -253,7 +283,7 @@ func (c *Connection) StartReader() {
 			// 作为 beforeRead 回调传入，在每个逻辑读取单元（头部/msgID/负载）
 			// 真正阻塞之前重设超时，语义与重写前完全一致：一个正常但慢的
 			// 大帧不会被腰斩，只有"某一步完全不发了"才会超时。
-			msg, err := dp.Decode(reader, c.maxPackageSize, c.resetReadDeadline)
+			msg, err := dp.Decode(reader, c.limits.maxPackageSize, c.resetReadDeadline)
 			if err != nil {
 				c.handleDecodeError(err)
 				return // defer 链负责收敛：Writer 排空后再物理关闭，见上方注释
@@ -288,7 +318,7 @@ func (c *Connection) StartReader() {
 				c.OnFrame(msg, c)
 			}
 		} else {
-			msg2, err := dpV2.Decode(reader, c.maxPackageSize, c.resetReadDeadline)
+			msg2, err := dpV2.Decode(reader, c.limits.maxPackageSize, c.resetReadDeadline)
 			if err != nil {
 				c.handleDecodeError(err)
 				return
@@ -454,13 +484,10 @@ func (c *Connection) drainPendingWrites() {
 
 // write 向连接写一帧，出错记日志并返回错误（调用方据此退出 Writer）。
 //
-// 复用 readTimeout 做写超时预算：慢消费者（对端不读、TCP 发送缓冲区堆满）会让
-// Write 阻塞，没有超时的话会跟"半个帧不发"的慢读客户端一样永久占住 Writer
-// goroutine——用同一个超时数值是因为两者是同一类"对端不配合、连接该被回收"的
-// 场景，没有必要为写方向单独引入一个新配置项。
+// 写方向可单独缩短预算，避免慢消费者长时间阻塞共享 worker。
 func (c *Connection) write(data []byte) error {
-	if c.readTimeout > 0 {
-		_ = c.Conn.SetWriteDeadline(time.Now().Add(c.readTimeout))
+	if c.limits.writeTimeout > 0 {
+		_ = c.Conn.SetWriteDeadline(time.Now().Add(c.limits.writeTimeout))
 	}
 	if _, err := c.Conn.Write(data); err != nil {
 		slog.Error("conn write failed", "connID", c.ConnID, "error", err)

@@ -31,9 +31,6 @@
 //     校验只覆盖 PUT_VERSIONED 线协议帧）——进程内调用方本身就是可信代码，
 //     角色强制是"线协议上防越权"的机制，不适用于同进程直调。server 模式下
 //     经网络的写入仍受完整协议层强制。
-//   - kairnet.Server 的连接数上限（config.G.MaxConn）仍读进程级全局配置
-//     （kairnet/server.go 的 acceptLoop，改动会牵动既有行为，未在本批次触碰）：
-//     Engine 的 server 模式沿用进程默认值 1000。
 //   - Engine 不加载 contracts/*.schema.json（service 的 schema.LoadContractsDefault
 //     是生产契约校验的前提；Engine 的采集过滤钩子对未注册前缀走默认放行
 //     回退路径——见 service/ingesthook/filter.go 的 validate 回退），嵌入式

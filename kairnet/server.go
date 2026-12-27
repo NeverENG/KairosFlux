@@ -21,6 +21,8 @@ import (
 // 经 AddHandler/SetV2Handler 以 Handler/HandlerV2 接口注入（不持有任何
 // Router 类型，见 handler.go 顶部注释）。
 type Server struct {
+	maxConn   int
+	limits    transport.Limits
 	IP        string
 	Port      int
 	Name      string
@@ -68,11 +70,14 @@ func NewServer() *Server {
 	return NewServerWithConfig(config.G)
 }
 
-// NewServerWithConfig 与 NewServer 同构，监听地址、名称和 v1 分派队列来自显式配置——
+// NewServerWithConfig 与 NewServer 同构，监听、连接限制和 v1 分派队列来自显式配置——
 // kairosflux 引擎的 server 模式（service/kairosflux.go 的 Serve）用它构造
 // 可嵌入的网络壳，不依赖进程级 config.G 的监听设置。
+// 推荐使用 config.New() 获得完整默认值。MaxConn 为零时不接受连接。
 func NewServerWithConfig(cfg *config.GlobalConfig) *Server {
 	return &Server{
+		maxConn:   cfg.MaxConn,
+		limits:    transport.LimitsFromConfig(cfg),
 		ipVersion: "tcp4",
 		IP:        cfg.Host,
 		Name:      cfg.Name,
@@ -173,7 +178,7 @@ const (
 // 留在根包而不随迁移映射表字面表述搬进 transport：acceptLoop 是 Server
 // 的方法，Server 本身出于"不能让 transport 依赖 dispatch"的约束留在根包
 // （见 transport.go 顶部注释的第二处偏差说明），acceptLoop 自然跟着留下；
-// 它现在调用 transport.NewConnection 而不是包内构造函数，实际的连接收发
+// 它现在调用 transport.Limits.NewConnection 而不是包内构造函数，实际的连接收发
 // 逻辑已经完全在 transport 包里。
 func (s *Server) acceptLoop(listener *net.TCPListener) {
 	var cid uint32
@@ -203,12 +208,12 @@ func (s *Server) acceptLoop(listener *net.TCPListener) {
 		}
 		retryDelay = 0 // 一次成功 Accept 即重置退避——只在连续失败时才升级等待
 
-		if s.ConnMgr.Len() >= config.G.MaxConn {
+		if s.ConnMgr.Len() >= s.maxConn {
 			conn.Close()
 			continue
 		}
 
-		go transport.NewConnection(conn, cid, s.ConnMgr, s.onFrame, s.ConnStartFunc, s.ConnStopFunc, s.onNegotiate, s.onFrameV2).Start()
+		go s.limits.NewConnection(conn, cid, s.ConnMgr, s.onFrame, s.ConnStartFunc, s.ConnStopFunc, s.onNegotiate, s.onFrameV2).Start()
 		cid++
 	}
 }

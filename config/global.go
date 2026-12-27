@@ -52,6 +52,8 @@ type GlobalConfig struct {
 	// 恶意连接长期占着一个 goroutine + 一个 MaxConn 名额不释放。<=0 表示不设超时
 	// （不建议，仅供无法容忍误断的场景显式选择）。
 	ConnReadTimeoutMs int
+	// ConnWriteTimeoutMs 限制单帧写入时间，<=0 沿用读超时，兼容既有配置。
+	ConnWriteTimeoutMs int
 
 	WorkerPoolSize   uint32
 	MaxWorkerTaskLen uint32
