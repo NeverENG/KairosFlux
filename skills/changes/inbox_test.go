@@ -32,6 +32,10 @@ func TestInboxPublication(t *testing.T) {
 	const name = "reminders"
 	box := Inbox{Store: db, Subscription: name}
 	const total = 4608
+	// Nonuniform byte boundaries, JSON escapes, and non-ASCII identifiers.
+	longAlias := func(j int) string {
+		return fmt.Sprintf("部门/%03d/\"<%s>", j, strings.Repeat("甲", 900+j%4*600))
+	}
 	send := func(seq uint64, n, width int, fault string) (*Stored, error) {
 		skill := a2a.Skill{ID: SkillID, Name: "test", Tags: []string{"test"}, Description: "inbox test", Run: func(_ context.Context, raw json.RawMessage) (any, error) {
 			var q request
@@ -50,6 +54,9 @@ func TestInboxPublication(t *testing.T) {
 			b := Batch{Subscription: name, Sequence: seq, Checkpoint: strings.Repeat("a", 64), Changes: make([]Change, 0, end-offset)}
 			for j := offset; j < end; j++ {
 				c := Change{Alias: fmt.Sprintf("account/%05d", j), State: semantic.Pending}
+				if fault == "wide" {
+					c.Alias = longAlias(j)
+				}
 				if fault == "rewrite" && j == n-1 {
 					c.State = semantic.Conflicting
 				}
@@ -97,6 +104,19 @@ func TestInboxPublication(t *testing.T) {
 	if _, err := box.Replay(ctx, 2, func(Change) error { t.Fatal("nonempty"); return nil }); err != nil {
 		t.Fatal(err)
 	}
+	for _, alias := range []string{"a", "account/00000+", "account/00255+", "account/04608"} {
+		for _, seq := range []uint64{1, 2} {
+			hit, id, err := box.Lookup(ctx, seq, alias)
+			if err != nil || hit != nil || id != strings.Repeat("a", 64) {
+				t.Fatal("missing change", seq, alias, hit, id, err)
+			}
+		}
+	}
+	for _, alias := range []string{"", "\xff"} {
+		if hit, id, err := box.Lookup(ctx, 1, alias); hit != nil || id != "" || !errors.Is(err, a2a.ErrInvalidInput) {
+			t.Fatal(hit, id, err)
+		}
+	}
 	count := 0
 	if _, err := box.Replay(ctx, 1, func(c Change) error {
 		if c.Alias != fmt.Sprintf("account/%05d", count) || c.State != semantic.Pending {
@@ -106,5 +126,15 @@ func TestInboxPublication(t *testing.T) {
 		return nil
 	}); err != nil || count != total {
 		t.Fatal(count, err)
+	}
+	if d, err := send(3, 37, 5, "wide"); d == nil || err != nil {
+		t.Fatal(d, err)
+	}
+	for j := range 37 {
+		alias := longAlias(j)
+		hit, _, err := box.Lookup(ctx, 3, alias)
+		if err != nil || hit == nil || hit.Alias != alias || hit.State != semantic.Pending {
+			t.Fatal("wide alias", j, err)
+		}
 	}
 }

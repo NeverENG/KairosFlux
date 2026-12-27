@@ -89,6 +89,9 @@ func TestAttributionInbox(t *testing.T) {
 	if _, err := box.Replay(ctx, 1, func(changes.Change) error { t.Fatal("uncommitted change"); return nil }); !errors.Is(err, attribution.ErrFeed) {
 		t.Fatal(err)
 	}
+	if hit, id, err := box.Lookup(ctx, 1, "unpublished"); hit != nil || id != "" || !errors.Is(err, attribution.ErrFeed) {
+		t.Fatal("unpublished lookup", hit, id, err)
+	}
 	// Restart after publication but before remote Ack. Two competing readers
 	// must both recover the same batch, with only one cursor advancement.
 	first, err := receive()
@@ -131,6 +134,15 @@ func TestAttributionInbox(t *testing.T) {
 		if err != nil || id != want.Checkpoint || !slices.Equal(got, want.Changes) {
 			t.Fatal(want.Sequence, id, err, len(got))
 		}
+		// Verify both sides of every block boundary, including the
+		// withdrawal and reinstatement after reopening the local store.
+		for _, j := range []int{0, 255, 256, 511, 512, total - 1} {
+			c := want.Changes[j]
+			hit, checkpoint, err := box.Lookup(ctx, want.Sequence, c.Alias)
+			if err != nil || checkpoint != id || hit == nil || *hit != c {
+				t.Fatal(want.Sequence, j, hit, checkpoint, err)
+			}
+		}
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -138,7 +150,13 @@ func TestAttributionInbox(t *testing.T) {
 	if _, err := box.Replay(cancelCtx, 2, func(c changes.Change) error { visited++; cancel(); return nil }); !errors.Is(err, context.Canceled) || visited != 1 {
 		t.Fatal(err, visited)
 	}
+	if hit, id, err := box.Lookup(cancelCtx, 1, "canceled"); hit != nil || id != "" || !errors.Is(err, context.Canceled) {
+		t.Fatal(hit, id, err)
+	}
 	box.Store = damagedInbox{serialInbox{db}}
+	if hit, id, err := box.Lookup(ctx, 3, expected[2].Changes[0].Alias); hit != nil || id != "" || err == nil {
+		t.Fatal("corrupt lookup", hit, id, err)
+	}
 	if _, err := box.Replay(ctx, 3, func(changes.Change) error { t.Fatal("corrupt change"); return nil }); err == nil {
 		t.Fatal("corruption accepted")
 	}
@@ -312,5 +330,106 @@ func TestInboxWALRecovery(t *testing.T) {
 	}
 	if d, err := box.Receive(ctx, srv.Client(), srv.URL, total); err != nil || d != nil {
 		t.Fatal(d, err)
+	}
+}
+
+type measuredInbox struct {
+	serialInbox
+	blocks int
+}
+
+func (i *measuredInbox) GetVersion(key string, n uint64) (evidence.Version, bool, error) {
+	if strings.Count(key, ":") == 4 {
+		i.blocks++
+	}
+	return i.Journal.GetVersion(key, n)
+}
+
+// Measure local historical questions against the same reopened subscriber.
+// Build and HTTP delivery are outside the query timer.
+func BenchmarkInboxAlias(b *testing.B) {
+	const total = 12288
+	ctx := b.Context()
+	f := prepareObjectDeliveries(b, 3, false, total/48)
+	reader := f.feed.BindRecent(ctx, f.binding, f.rules...)
+	s := changesServer(b, reader, remoteSub, total)
+	opts := kf.Options{DataDir: b.TempDir()}
+	db, err := kf.NewEmbedded(opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		if db != nil {
+			if err := db.Close(); err != nil {
+				b.Error(err)
+			}
+		}
+	}()
+	box := changes.Inbox{Store: db, Subscription: remoteSub}
+	var expected []changes.Batch
+	for n := range 3 {
+		d, err := changes.NextPaged(ctx, s.Client(), s.URL, remoteSub, total)
+		if err != nil || d == nil || len(d.Changes) != total {
+			b.Fatal(n, err)
+		}
+		expected = append(expected, d.Batch)
+		local, err := box.Receive(ctx, s.Client(), s.URL, total)
+		if err != nil || local == nil || local.Sequence != uint64(n+1) {
+			b.Fatal(n, err)
+		}
+		if ok, err := local.Ack(ctx); err != nil || !ok {
+			b.Fatal(ok, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		b.Fatal(err)
+	}
+	db, err = kf.Open(opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	meter := &measuredInbox{serialInbox: serialInbox{db}}
+	box.Store = meter
+	for _, mode := range []string{"replay", "lookup"} {
+		b.Run(mode, func(b *testing.B) {
+			lat := make([]time.Duration, b.N)
+			meter.blocks = 0
+			b.ReportAllocs()
+			b.ResetTimer()
+			for j := range b.N {
+				batch := expected[j%3]
+				want := batch.Changes[(j*7919)%total]
+				var got changes.Change
+				var id string
+				var err error
+				before := meter.blocks
+				start := time.Now()
+				if mode == "lookup" {
+					var hit *changes.Change
+					hit, id, err = box.Lookup(ctx, batch.Sequence, want.Alias)
+					if hit != nil {
+						got = *hit
+					}
+				} else {
+					id, err = box.Replay(ctx, batch.Sequence, func(c changes.Change) error {
+						if c.Alias == want.Alias {
+							got = c
+						}
+						return nil
+					})
+				}
+				lat[j] = time.Since(start)
+				if err != nil || got != want || id != batch.Checkpoint || mode == "lookup" && meter.blocks-before > 6 {
+					b.Fatal(j, got, id, err, meter.blocks-before)
+				}
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(meter.blocks)/float64(b.N), "blocks/op")
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "queries/s")
+			slices.Sort(lat)
+			for _, p := range []int{50, 95, 99} {
+				b.ReportMetric(float64(lat[(len(lat)*p-1)/100])/1e6, fmt.Sprintf("p%d-ms", p))
+			}
+		})
 	}
 }

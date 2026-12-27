@@ -1,10 +1,12 @@
 package changes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ChronoBrew/KairosFlux/a2a"
 	"github.com/ChronoBrew/KairosFlux/internal/immutable"
@@ -207,49 +209,141 @@ func (i Inbox) committed(ctx context.Context, seq uint64) (immutable.Version, er
 	return v, nil
 }
 
-// Replay visits a committed sequence in alias order and returns its checkpoint.
-// Treat visits as provisional until success: a later read or callback can fail.
-func (i Inbox) Replay(ctx context.Context, seq uint64, visit func(Change) error) (string, error) {
-	if seq == 0 || visit == nil || i.Store == nil || !validName(i.Subscription) {
-		return "", a2a.ErrInvalidInput
+// openBatch reads only a published, hash-checked manifest. Receive checks
+// strict alias order across page boundaries before publishing its block list.
+func (i Inbox) openBatch(ctx context.Context, seq uint64) (manifest, error) {
+	if seq == 0 {
+		return manifest{}, a2a.ErrInvalidInput
 	}
 	v, err := i.committed(ctx, seq)
 	if err != nil {
-		return "", err
+		return manifest{}, err
 	}
 	var m manifest
-	if json.Unmarshal(v.Payload, &m) != nil || len(m.Checkpoint) != 64 || m.Total < len(m.Blocks) {
-		return "", attribution.ErrFeed
+	if json.Unmarshal(v.Payload, &m) != nil || len(m.Checkpoint) != 64 ||
+		m.Total < len(m.Blocks) || (m.Total > 0 && (m.Total-1)/blockRows >= len(m.Blocks)) {
+		return manifest{}, attribution.ErrFeed
+	}
+	for _, hash := range m.Blocks {
+		if len(hash) != 64 {
+			return manifest{}, attribution.ErrFeed
+		}
+	}
+	return m, ctx.Err()
+}
+
+func (i Inbox) readBlock(ctx context.Context, key, hash string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := immutable.Read(i.Store, key+":"+hash, 1, hash)
+	if err != nil {
+		return nil, err
+	}
+	return raw, ctx.Err()
+}
+
+func decodeBlock(raw []byte, remaining int) ([]Change, error) {
+	var rows []Change
+	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 || len(rows) > min(blockRows, remaining) {
+		return nil, attribution.ErrFeed
+	}
+	for j, c := range rows {
+		if !c.valid() || j > 0 && c.Alias <= rows[j-1].Alias {
+			return nil, attribution.ErrFeed
+		}
+	}
+	return rows, nil
+}
+
+// Lookup returns the change for one alias and the checkpoint of this exact
+// sequence. A nil change on success means no entry in this batch only.
+// It verifies the manifest and hashes of all blocks visited during search.
+// Use Replay to validate every change in the batch.
+func (i Inbox) Lookup(ctx context.Context, seq uint64, alias string) (*Change, string, error) {
+	if alias == "" || !utf8.ValidString(alias) {
+		return nil, "", a2a.ErrInvalidInput
+	}
+	m, err := i.openBatch(ctx, seq)
+	if err != nil {
+		return nil, "", err
+	}
+
+	// Search for the rightmost block starting at or before alias. Keep
+	// its verified bytes so the final decode needs no extra store read.
+	key := i.key()
+	var candidate []byte
+	for lo, hi := 0, len(m.Blocks); lo < hi; {
+		mid := lo + (hi-lo)/2
+		raw, err := i.readBlock(ctx, key, m.Blocks[mid])
+		if err != nil {
+			return nil, "", err
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		tok, err := dec.Token()
+		var first Change
+		if err != nil || tok != json.Delim('[') || dec.Decode(&first) != nil || !first.valid() {
+			return nil, "", attribution.ErrFeed
+		}
+		if alias < first.Alias {
+			hi = mid
+		} else {
+			candidate = raw
+			lo = mid + 1
+		}
+	}
+	if candidate == nil {
+		return nil, m.Checkpoint, nil
+	}
+	rows, err := decodeBlock(candidate, m.Total)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	for j := range rows {
+		if rows[j].Alias == alias {
+			match := rows[j]
+			return &match, m.Checkpoint, nil
+		}
+	}
+	return nil, m.Checkpoint, nil
+}
+
+// Replay visits a committed sequence in alias order and returns its checkpoint.
+// Treat visits as provisional until success: a later read or callback can fail.
+func (i Inbox) Replay(ctx context.Context, seq uint64, visit func(Change) error) (string, error) {
+	if visit == nil {
+		return "", a2a.ErrInvalidInput
+	}
+	m, err := i.openBatch(ctx, seq)
+	if err != nil {
+		return "", err
 	}
 	last := ""
 	seen := 0
 	key := i.key()
 	for _, hash := range m.Blocks {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		if len(hash) != 64 {
-			return "", attribution.ErrFeed
-		}
-		raw, err := immutable.Read(i.Store, key+":"+hash, 1, hash)
+		raw, err := i.readBlock(ctx, key, hash)
 		if err != nil {
 			return "", err
 		}
-		var rows []Change
-		if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 || len(rows) > blockRows || len(rows) > m.Total-seen {
+		rows, err := decodeBlock(raw, m.Total-seen)
+		if err != nil {
+			return "", err
+		}
+		if rows[0].Alias <= last {
 			return "", attribution.ErrFeed
 		}
+		last = rows[len(rows)-1].Alias
 		for _, c := range rows {
-			if !c.valid() || c.Alias <= last {
-				return "", attribution.ErrFeed
-			}
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			if err := visit(c); err != nil {
 				return "", err
 			}
-			last = c.Alias
 			seen++
 		}
 	}
