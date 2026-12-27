@@ -335,3 +335,17 @@ func DecodeCurrentValue(raw []byte) (CurrentValue, bool) {
 	}
 	return CurrentValue{Seq: seq, PayloadHash: string(raw[10 : 10+n])}, true
 }
+
+// DecodeCheckedVersion rejects unknown or incomplete envelopes. Legacy M0
+// records have no stored digest; callers can still compare a pinned payload.
+func DecodeCheckedVersion(raw []byte) (Version, bool) {
+	v, ok := DecodeVersionRecord(raw)
+	if !ok {
+		return Version{}, false
+	}
+	marker := binary.LittleEndian.Uint64(raw[:8])
+	if marker&envelopeMarkerBit != 0 && (marker != envelopeMarkerBit|envelopeVersion1 || v.PersistedHash != v.PayloadHash()) {
+		return Version{}, false
+	}
+	return v, true
+}

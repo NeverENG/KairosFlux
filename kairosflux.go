@@ -330,6 +330,16 @@ func (e *Engine) PutVersioned(logical string, payload []byte, writeNanos int64, 
 	return e.temporal.PutVersioned(logical, payload, writeNanos, source, schemaVersion)
 }
 
+// ErrCorruptVersion 表示精确点读发现信封损坏或已存储的负载摘要不匹配。
+var ErrCorruptVersion = service.ErrCorruptVersion
+
+// GetVersion 按逻辑键和键内序号精确读取，不扫描历史或跟随 current。
+// seq 从 1 开始，0 和未命中的序号返回 found=false。M0 记录没有写入时摘要。
+// 返回的 Payload 归调用方所有。未命中不能用作某个业务时间窗口完整的证明。
+func (e *Engine) GetVersion(logical string, seq uint64) (Version, bool, error) {
+	return e.kv.GetVersion(logical, seq)
+}
+
 // GetAsOf 返回 logical 在 asOfNanos 时刻可见的最新版本（as-of 语义：绝不
 // 返回 asOfNanos 之后写入的版本）。该时刻无可见版本时 found=false。
 func (e *Engine) GetAsOf(logical string, asOfNanos int64) (Version, bool, error) {
