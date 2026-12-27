@@ -22,18 +22,19 @@ const (
 	filePerm = 0o644
 )
 
-// walMaxBatch 单次 group commit 最多攒多少条记录再 fsync，防止极端突发下批次无界增长。
+// walMaxBatch 单次 group commit 最多攒多少个请求（每个一至两条记录）再 fsync，防止极端突发下批次无界增长。
 const walMaxBatch = 256
 
 const walBufferSize = 64 << 10
 
 // walReq 一条待落盘的写请求；done 用于回传该请求所在批次的 fsync 结果。
 type walReq struct {
-	op    uint8
-	key   []byte
-	value []byte
-	done  chan error
-	order *walOrder
+	op     uint8
+	key    []byte
+	value  []byte
+	done   chan error
+	order  *walOrder
+	follow *walReq // Optional second record shares admission, sync and completion.
 }
 
 // walOrder 只保留物理键和相邻发布者的信号，后继不持有前驱的值。
@@ -148,18 +149,62 @@ func (w *WAL) AppendAndApply(op uint8, key, value []byte, apply func(uint8, []by
 	if apply != nil {
 		req.order = &walOrder{key: string(key)}
 	}
+	return w.submit(req, apply)
+}
+
+// AppendPairAndApply appends two distinct keys consecutively with a single
+// durability barrier. This is an ordered publication, not a transaction:
+// recovery of a torn suffix may yield just the first record. The caller
+// must tolerate that prefix. Both keys follow the same ordering as single
+// writes. As with AppendAndApply, callbacks must not wait for either key.
+func (w *WAL) AppendPairAndApply(first, second WALRecord, apply func(uint8, []byte, []byte) error) error {
+	if err := checkRecord(first.Op, first.Key, first.Value); err != nil {
+		return err
+	}
+	if err := checkRecord(second.Op, second.Key, second.Value); err != nil {
+		return err
+	}
+	if string(first.Key) == string(second.Key) {
+		return fmt.Errorf("wal: ordered pair requires distinct keys")
+	}
+	req := &walReq{op: first.Op, key: first.Key, value: first.Value, done: make(chan error, 1),
+		follow: &walReq{op: second.Op, key: second.Key, value: second.Value}}
+	if apply != nil {
+		req.order = &walOrder{key: string(first.Key)}
+		req.follow.order = &walOrder{key: string(second.Key)}
+	}
+	return w.submit(req, apply)
+}
+
+func (w *WAL) submit(req *walReq, apply func(uint8, []byte, []byte) error) error {
 	select {
 	case w.reqCh <- req:
-		if err := <-req.done; err != nil || apply == nil {
-			return err
-		}
-		if req.order.previous != nil {
-			<-req.order.previous
-		}
-		defer w.finishApply(req.order)
-		return apply(op, key, value)
 	case <-w.closeCh:
 		return os.ErrClosed
+	}
+	if err := <-req.done; err != nil || apply == nil {
+		return err
+	}
+	w.awaitApply(req.order)
+	defer w.finishApply(req.order)
+	if req.follow != nil {
+		// Join both predecessors even on callback failure. Releasing the
+		// second key early would allow its successor to overtake a writer.
+		w.awaitApply(req.follow.order)
+		defer w.finishApply(req.follow.order)
+	}
+	if err := apply(req.op, req.key, req.value); err != nil {
+		return err
+	}
+	if r := req.follow; r != nil {
+		return apply(r.op, r.key, r.value)
+	}
+	return nil
+}
+
+func (w *WAL) awaitApply(order *walOrder) {
+	if order.previous != nil {
+		<-order.previous
 	}
 }
 
@@ -227,6 +272,9 @@ func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 	for _, r := range batch {
 		if err == nil {
 			err = bufferRecord(writer, r.op, r.key, r.value)
+			if next := r.follow; err == nil && next != nil {
+				err = bufferRecord(writer, next.op, next.key, next.value)
+			}
 		}
 	}
 	if err == nil {
@@ -239,6 +287,9 @@ func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 		// 在唤醒调用者之前连接同键前驱，覆盖批内与跨批写入。
 		if err == nil && r.order != nil {
 			w.linkApply(r.order)
+			if r.follow != nil {
+				w.linkApply(r.follow.order)
+			}
 		}
 		r.done <- err
 	}
