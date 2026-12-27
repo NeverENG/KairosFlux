@@ -319,3 +319,6 @@ func (x *Index) Scope() evidence.Scope {
 	}
 	return x.snapshot.Scope()
 }
+
+// Snapshot returns the immutable event cut used to build this index.
+func (x *Index) Snapshot() *evidence.Snapshot { return x.snapshot }

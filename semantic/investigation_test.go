@@ -13,7 +13,7 @@ import (
 
 var ownership = semantic.Predicate{Left: member, Right: account, Role: "owner"}
 
-func publish(t *testing.T, domain, variant string, role semantic.Predicate) semantic.Provider {
+func publish(t testing.TB, domain, variant string, role semantic.Predicate) semantic.Provider {
 	t.Helper()
 	ctx := context.Background()
 	s, a := bridge(t, domain, variant, 2)

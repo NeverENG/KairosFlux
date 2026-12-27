@@ -14,7 +14,7 @@ import (
 var member = semantic.Family{Source: "members", Template: "m:*"}
 var account = semantic.Family{Source: "accounts", Template: "acct/*"}
 
-func dataset(t *testing.T, domain, variant string) (*evidence.Snapshot, evidence.Archive) {
+func dataset(t testing.TB, domain, variant string) (*evidence.Snapshot, evidence.Archive) {
 	t.Helper()
 	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
 	if err != nil {
@@ -82,7 +82,7 @@ func dataset(t *testing.T, domain, variant string) (*evidence.Snapshot, evidence
 	return snap, db
 }
 
-func bridge(t *testing.T, domain, variant string, limit int) (semantic.Study, evidence.Archive) {
+func bridge(t testing.TB, domain, variant string, limit int) (semantic.Study, evidence.Archive) {
 	t.Helper()
 	snap, db := dataset(t, domain, variant)
 	study, err := semantic.KV().Investigate(context.Background(), db, snap, domain, 5, belief.Policy{MinDiscovery: 5, MinValidation: 3}, limit)

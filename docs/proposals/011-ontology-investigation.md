@@ -92,4 +92,51 @@ Plan 不发出远端请求。Run 优先复用固定证据，随后检查修订�
 | Identity.State 为 corroborated，Result.Value 为 unknown | 身份已核实，当前没有足够的事件证据判定 |
 | Identity.State 为 corroborated，Result.Value 为 true 或 false | 按 Profile 的见证与覆盖语义处理，并保留证明 |
 
-Decision 包含身份见证、事件快照 ID 和画像结果。Proof 把角色、身份见证和事件证明合成可比较的摘要，不能替代原始归档。身份和画像任一视图更新后需重新调用 Lookup。旧视图可供重放，当前没有自动撤回通知。见[角色与画像联测](../../semantic/attribution_test.go)。
+Decision 包含身份见证、事件快照 ID 和画像结果。Proof 把角色、身份见证和事件证明合成可比较的摘要，不能替代原始归档。单次查询固定在传入的两份视图上。持续消费的场景可使用下面的订阅接口。见[角色与画像联测](../../semantic/attribution_test.go)。
+
+## 8. 已经使用了旧结论的 Agent 如何得知变化
+
+假设一个 Agent 已经用「M0 支付过这本书」生成了提醒。账单系统宣布身份映射改版，但暂时没有返回新证据。这时付款人归属已失去必要的佐证，应撤回依赖它的提醒。提醒无需等待支付事件再发生一次变化。
+
+在本地用 [attribution.Track](../../profile/attribution/track.go) 同时绑定事件索引、角色视图、具名查询和依赖规则。以下规则只在确有付款时输出提醒所依赖的证明。缺失字段也会被记录为依赖，补证后能重新执行。
+
+```go
+queries := map[string]attribution.Query{
+    "payment": {Predicate: payer, Key: "m:M0", Object: "book"},
+}
+rule := dependency.Rule{
+    ID: "reminder", Revision: "1",
+    Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+        value, ok := v.Projected("payment", "value")
+        if !ok || string(value) != string(profile.True) {
+            return nil, nil
+        }
+        proof, _ := v.Projected("payment", "proof")
+        return dependency.Fields{"proof": proof}, nil
+    },
+}
+current, err := attribution.Track(ctx, index, ontology, queries, rule)
+if err != nil {
+    return err
+}
+next, report, err := current.Refresh(ctx, investigation.Ontology, events)
+if err != nil {
+    return err
+}
+```
+
+这里的 `investigation` 是 `Investigation.Run` 返回的 Report。上游提供新版能力但暂无调用预算时，也要传入预算为零得到的新视图。仅身份发生变化可将 `events` 传为 nil。调用方负责确定新旧版本顺序，并一起发布 `next` 和 `report`。读取 `next.Graph().Get("reminder", "proof")` 可判断提醒是否仍然成立，`next.Explain("payment")` 提供身份与事件两条证据链。
+
+| 字段 | 何时读取 |
+| --- | --- |
+| state | 始终存在。区分待补证、冲突和已佐证 |
+| target | 已佐证时可用，包含目标账户的完整 evidence.Ref JSON。按账户行动的规则需要读取它 |
+| value | 已佐证时可用。字段缺失表示禁止归因，unknown 表示事件证据不足 |
+| complete | 已佐证时可用，表示事件选择范围的覆盖声明 |
+| proof | 已佐证时可用。证明更新可能保持同一答案 |
+
+`report.Withdrawn` 以别名列出需撤下的旧证明。身份受阻、目标换人或结论变化都会产生撤回。消费者可按旧证明匹配缓存，避免迟到的撤回误删新答案。同一目标和结论下仅见证改变时，订阅 proof 的规则收到更新，订阅 value 的规则保持复用。订阅别名要随业务使用边界隔离。
+
+`report.ChangedRoles` 包含证据槽变化的角色，`Rechecked` 统计实际重新判断的别名。替换一个来源会复查该角色的订阅，独立角色保留。事件修订按分组复查，覆盖声明变化也会复查没有任何事件的已归因对象。下游传播由 Dependency 按字段决定。身份更新可以保持同一事件快照 ID，消费者不能仅凭 Graph.SnapshotID 跳过刷新。
+
+Tracker 是进程内不可变分支。规则由可信调用方提供，能访问事件快照，须在授权范围内执行。外部轮询、持久化订阅、跨进程投递与确认由应用管理。取消或规则报错不会发布部分结果，调用方已知有更新但未成功验证时应暂停使用旧结论。详见[撤回与并发分支联测](../../semantic/attribution_track_test.go)。

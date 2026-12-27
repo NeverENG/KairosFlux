@@ -179,3 +179,27 @@ func (o Ontology) Scope() evidence.Scope {
 	}
 	return o.base.Scope()
 }
+
+// ChangedRoles reports predicates whose evidence must be reconsidered.
+// Compare immutable slots, including missing offers, in both directions.
+// A new endpoint cut invalidates every populated role.
+func (o Ontology) ChangedRoles(previous Ontology) map[Predicate]bool {
+	var changed map[Predicate]bool
+	mark := func(p Predicate) {
+		if changed == nil {
+			changed = make(map[Predicate]bool)
+		}
+		changed[p] = true
+	}
+	for k, e := range o.entries {
+		if o.base != previous.base || previous.entries[k] != e {
+			mark(k.Predicate)
+		}
+	}
+	for k := range previous.entries {
+		if _, ok := o.entries[k]; !ok {
+			mark(k.Predicate)
+		}
+	}
+	return changed
+}

@@ -13,16 +13,21 @@ import (
 	"github.com/ChronoBrew/KairosFlux/semantic"
 )
 
+func validRole(p semantic.Predicate) bool {
+	for _, s := range []string{p.Left.Source, p.Left.Template, p.Right.Source, p.Right.Template, p.Role} {
+		if s == "" || !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return p.Left.Source != p.Right.Source
+}
+
 // Group is used by the event decoder. The caller supplies the authorized
 // business role, never inferred from an account key or an observed purchase.
 // Pin the target revision so a recycled key cannot inherit prior events.
 func Group(p semantic.Predicate, target evidence.Ref, object string) (profile.Group, error) {
-	for _, s := range []string{p.Left.Source, p.Left.Template, p.Right.Source, p.Right.Template, p.Role, target.Key, target.PayloadHash} {
-		if s == "" || !utf8.ValidString(s) {
-			return profile.Group{}, profile.ErrInvalidInput
-		}
-	}
-	if !utf8.ValidString(object) || p.Left.Source == p.Right.Source || target.Source != p.Right.Source || target.Seq == 0 {
+	if !validRole(p) || !utf8.ValidString(object) || target.Source != p.Right.Source || target.Seq == 0 ||
+		target.Key == "" || !utf8.ValidString(target.Key) || target.PayloadHash == "" || !utf8.ValidString(target.PayloadHash) {
 		return profile.Group{}, profile.ErrInvalidInput
 	}
 	raw, err := json.Marshal(struct {
@@ -47,7 +52,7 @@ type Decision struct {
 // Lookup evaluates one immutable pair of views. Re-evaluate after either
 // view changes. The proof identifies the supporting role and event evidence.
 func Lookup(x *profile.Index, ontology semantic.Ontology, p semantic.Predicate, key, object string) (Decision, error) {
-	if key == "" || !utf8.ValidString(key) || !utf8.ValidString(object) {
+	if !validRole(p) || key == "" || !utf8.ValidString(key) || !utf8.ValidString(object) {
 		return Decision{}, profile.ErrInvalidInput
 	}
 	if x.Scope().Name == "" || x.Scope() != ontology.Scope() {
