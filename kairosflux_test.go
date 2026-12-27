@@ -415,3 +415,40 @@ func TestEngineTaskLifecycle(t *testing.T) {
 		t.Fatalf("GetTask: %+v found=%v err=%v", got, found, err)
 	}
 }
+
+func TestEmbeddedMemTableBudget(t *testing.T) {
+	for _, budget := range []int64{0, 1} {
+		opts := kairosflux.Options{DataDir: t.TempDir(), MemTableMaxInflightBytes: budget}
+		db, err := kairosflux.NewEmbedded(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := int64(1); i <= 3; i++ {
+			if _, err := db.PutVersioned("buyer", []byte{byte(i)}, i, "test", 1); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		files, err := filepath.Glob(filepath.Join(opts.DataDir, "*.sst"))
+		if err != nil || (len(files) > 0) != (budget == 1) {
+			t.Fatal(budget, files, err)
+		}
+		db, err = kairosflux.Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for seq := uint64(1); seq <= 3; seq++ {
+			v, ok, err := db.GetVersion("buyer", seq)
+			if err != nil || !ok || string(v.Payload) != string([]byte{byte(seq)}) {
+				db.Close()
+				t.Fatal(seq, ok, err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -31,12 +31,15 @@ type profileFixture struct {
 }
 
 func startProfiles(b *testing.B, count int) profileFixture {
+	return startProfilesWithBudget(b, count, 0)
+}
+func startProfilesWithBudget(b *testing.B, count int, budget int64) profileFixture {
 	b.Helper()
 	idx, err := semantic.KV().Index("profiles")
 	if err != nil {
 		b.Fatal(err)
 	}
-	opts := kf.Options{DataDir: b.TempDir(), Projection: idx.Projection()}
+	opts := kf.Options{DataDir: b.TempDir(), Projection: idx.Projection(), MemTableMaxInflightBytes: budget}
 	metas, err := benchdata.Profiles(storage.Options{Dir: opts.DataDir, Projection: opts.Projection}, count)
 	if err != nil {
 		b.Fatal(err)

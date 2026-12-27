@@ -67,6 +67,10 @@ import (
 type Options struct {
 	// Projection is an optional deterministic index over physical records.
 	Projection storage.Projection
+	// MemTableMaxInflightBytes bounds pending key and value bytes across
+	// active and flushing tables. Nonpositive values keep the engine default.
+	// This is a per-engine admission budget, not a process memory limit.
+	MemTableMaxInflightBytes int64
 	// DataDir 是数据目录（WAL 与 SSTable 的落盘处）。必填。
 	DataDir string
 
@@ -251,6 +255,9 @@ func newEngine(opts Options, requireDir bool) (*Engine, error) {
 		config.WithMaxRSSMb(opts.MaxRSSMb),
 	)
 
+	if opts.MemTableMaxInflightBytes > 0 {
+		cfg.MemTableMaxInflightBytes = opts.MemTableMaxInflightBytes
+	}
 	kv, err := service.NewKVServerWithProjection(cfg, opts.Projection)
 	if err != nil {
 		return nil, fmt.Errorf("kairosflux: 打开存储失败: %w", err)
