@@ -132,7 +132,11 @@ func (b *Branch) mergeBase(ctx context.Context, source string) (string, commit, 
 		return "", commit{}, ErrBase
 	}
 	for id := range common {
-		return id, all[id], nil
+		c := all[id]
+		if err := c.loadState(b.store); err != nil {
+			return "", commit{}, err
+		}
+		return id, c, nil
 	}
 	return "", commit{}, ErrBase
 }

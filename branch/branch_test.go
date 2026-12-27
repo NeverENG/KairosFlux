@@ -293,3 +293,27 @@ func TestRejectCrissCrossAndStalePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDetachedHistory(t *testing.T) {
+	f := setup(t)
+	old := apply(t, edit(t, f.root, branch.Edit{Key: "note", Value: []byte("old")}, func(v *dependency.View) { v.Pin("data", "x") }))
+	current := set(t, old, "note", "new")
+	historical, err := branch.Checkout(ctx, f.db, old.ID(), f.rules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historical.Claim("note"); got == nil || len(got.Reads) != 1 || got.Reads[0].Kind != dependency.Version {
+		t.Fatal(got)
+	}
+	if _, err := edit(t, historical, branch.Edit{Key: "other"}, nil).Apply(ctx); !errors.Is(err, branch.ErrInvalid) {
+		t.Fatal(err)
+	}
+	b := fork(t, historical, "old")
+	if v, _ := b.Get("note"); string(v) != "old" {
+		t.Fatal(string(v))
+	}
+	reopened, err := branch.Open(ctx, f.db, "main", f.rules...)
+	if err != nil || reopened.ID() != current.ID() {
+		t.Fatal(err)
+	}
+}

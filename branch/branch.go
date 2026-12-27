@@ -43,9 +43,9 @@ type basis struct {
 }
 
 type commit struct {
-	Basis, Actor, Graph string
-	Parents             []string
-	Claims              map[string]Claim
+	Basis, Actor, Graph, State string
+	Parents                    []string
+	Claims                     map[string]Claim `json:"-"`
 }
 
 // Branch is an immutable handle to one published revision, not a live cursor.
@@ -70,6 +70,9 @@ func (b *Branch) Get(key string) ([]byte, bool) {
 	}
 	return slices.Clone(c.Value), true
 }
+
+// Claim includes the tracked premises and any tombstone. Get hides deletions.
+func (b *Branch) Claim(key string) *Claim { return copyClaim(b.tip.Claims, key) }
 
 func valid(s string) bool     { return s != "" && utf8.ValidString(s) }
 func head(name string) string { return prefix + "head:" + temporal.HashPayload([]byte(name)) }
@@ -151,8 +154,26 @@ func Open(ctx context.Context, a Store, name string, rules ...dependency.Rule) (
 	if !ok || v.Seq == 0 || v.LogicalKey != head(name) {
 		return nil, ErrInvalid
 	}
-	b := &Branch{store: a, name: name, id: string(v.Payload), seq: v.Seq}
+	return checkout(ctx, a, name, string(v.Payload), v.Seq, rules)
+}
+
+// Checkout opens a pinned, detached commit. Fork it before publishing edits.
+func Checkout(ctx context.Context, a Store, id string, rules ...dependency.Rule) (*Branch, error) {
+	if a == nil {
+		return nil, ErrInvalid
+	}
+	return checkout(ctx, a, "", id, 0, rules)
+}
+
+func checkout(ctx context.Context, a Store, name, id string, seq uint64, rules []dependency.Rule) (*Branch, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b := &Branch{store: a, name: name, id: id, seq: seq}
 	if err := load(a, "commit", b.id, &b.tip); err != nil {
+		return nil, err
+	}
+	if err := b.tip.loadState(a); err != nil {
 		return nil, err
 	}
 	var base basis
@@ -181,12 +202,29 @@ func (b *Branch) Fork(ctx context.Context, name string) (*Branch, error) {
 	return copy.move(ctx)
 }
 
+func (c *commit) loadState(a Store) error {
+	if err := load(a, "state", c.State, &c.Claims); err != nil {
+		return err
+	}
+	if c.Claims == nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func (b *Branch) publish(ctx context.Context, c commit, g *dependency.Graph) (*Branch, error) {
+	if b.name == "" {
+		return nil, ErrInvalid
+	}
 	graph, err := g.Save(ctx, b.store)
 	if err != nil {
 		return nil, err
 	}
 	c.Graph = graph
+	c.State, err = save(b.store, "state", c.Claims)
+	if err != nil {
+		return nil, err
+	}
 	id, err := save(b.store, "commit", c)
 	if err != nil {
 		return nil, err
@@ -199,6 +237,15 @@ func (b *Branch) publish(ctx context.Context, c commit, g *dependency.Graph) (*B
 func (b *Branch) move(ctx context.Context) (*Branch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Check the published identity as well as the generation. The CAS below
+	// still decides which concurrent publisher wins.
+	current, found, err := b.store.CurrentVersion(head(b.name))
+	if err != nil {
+		return nil, err
+	}
+	if found != (b.seq != 0) || found && (current.Seq != b.seq || len(b.tip.Parents) == 0 || string(current.Payload) != b.tip.Parents[0]) {
+		return nil, ErrStale
 	}
 	seq, ok, err := b.store.PutVersionedIf(head(b.name), b.seq, []byte(b.id), time.Now().UnixNano(), "branch", 1)
 	if err != nil {
