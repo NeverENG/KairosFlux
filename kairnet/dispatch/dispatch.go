@@ -153,11 +153,35 @@ func (m *MsgHandle) StartWorkerPool() {
 // 的根源（两次独立快照）已随本次重构消失：调用方（transport）不再自己
 // 判断"用不用池"，一律调用本方法，是否用池完全由这里唯一一次快照决定。
 func (m *MsgHandle) SendMsgToTaskQueue(request handler.Request) {
-	if m.workerPoolSize > 0 && m.enqueue(request, request.Conn().ID()%m.workerPoolSize) {
-		return
+	if m.workerPoolSize > 0 {
+		conn := request.Conn()
+		home := conn.ID() % m.workerPoolSize
+		tracker, _ := conn.(dispatchTracker)
+		if tracker != nil {
+			tracker.BeginDispatch()
+		}
+		if m.enqueue(request, home) {
+			return
+		}
+		if tracker != nil {
+			tracker.EndDispatch()
+		}
 	}
-	// 池未运行或正在关闭时，已解码帧仍由连接的读协程同步处理。
+	// 同步回退在读协程内执行，解码下一帧前一定已完成。
 	m.DoMsgHandle(request)
+}
+
+// 可选的连接级追踪。读端收到 EOF 后只需等待自己的已投递帧。
+type dispatchTracker interface {
+	BeginDispatch()
+	EndDispatch()
+}
+
+func (m *MsgHandle) runQueued(req handler.Request) {
+	if tracker, ok := req.Conn().(dispatchTracker); ok {
+		defer tracker.EndDispatch()
+	}
+	m.DoMsgHandle(req)
 }
 
 func (m *MsgHandle) enqueue(request handler.Request, home uint32) bool {
@@ -190,7 +214,7 @@ func (m *MsgHandle) StartOneWorker(workerID int, taskQueue chan handler.Request)
 	}()
 	slog.Debug("kairnet worker started", "workerID", workerID)
 	for req := range taskQueue {
-		m.DoMsgHandle(req)
+		m.runQueued(req)
 	}
 	slog.Debug("kairnet worker exited", "workerID", workerID)
 }

@@ -18,6 +18,7 @@ import (
 	"net"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ChronoBrew/KairosFlux/config"
@@ -108,10 +109,10 @@ type Connection struct {
 	// 关键机制。
 	lc *lifecycle.Lifecycle
 
-	// readerDone 在 StartReader 的 goroutine 返回前关闭，是"不会再有新的
-	// SendMsg/SendBuffMsg 调用"的信号——Writer 靠它判断"可以做最后一次排空
-	// 然后退出了"，而不是靠物理关闭信号（那样会有响应来不及写出就被关闭
-	// socket 的竞态，见 Stop 与 StartWriter 的注释）。
+	// v1 分派可能在读协程之外完成。正常 EOF 时先等待本连接已分派的
+	// handler 结束，再以 readerDone 通知 Writer 排空响应队列。
+	pending    atomic.Int64
+	idle       chan struct{}
 	readerDone chan struct{}
 	// writerDone 在 StartWriter 的 goroutine 返回前关闭。Stop 在物理关闭
 	// socket 之前会等这个信号，确保 Writer 已经把队列里排空、不会有已经
@@ -156,6 +157,7 @@ func NewConnection(
 		ConnStopFunc:  connStopFunc,
 		lc:            lifecycle.New(),
 		readerDone:    make(chan struct{}),
+		idle:          make(chan struct{}, 1),
 		writerDone:    make(chan struct{}),
 		msgChan:       make(chan []byte, 10), // 高优通道加小缓冲，避免硬阻塞
 		msgBuffChan:   make(chan []byte, config.G.MaxMsgChanLen),
@@ -309,6 +311,39 @@ func (c *Connection) StartReader() {
 	}
 }
 
+// BeginDispatch 在投递到 worker 池之前，由该连接的读协程调用。
+func (c *Connection) BeginDispatch() { c.pending.Add(1) }
+
+// EndDispatch 只在连接收尾时通知读端，常规请求无需单独创建通道。
+func (c *Connection) EndDispatch() {
+	if c.pending.Add(-1) == 0 && c.lc.State() == lifecycle.Closing {
+		select {
+		case c.idle <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// 对端 CloseWrite 仍可读取应答。此时读协程已停止投递，Writer 必须继续
+// 消费响应，否则满队列会反过来阻塞 handler。外部 Stop 或写失败能提前唤醒。
+func (c *Connection) waitForDispatch() bool {
+	if c.pending.Load() == 0 {
+		return true
+	}
+	timer := time.NewTimer(connStopWriterDrainTimeout)
+	defer timer.Stop()
+	for c.pending.Load() != 0 {
+		select {
+		case <-c.idle:
+		case <-c.lc.Done():
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
+}
+
 // handleDecodeError 把一次帧解码失败（无论 v1 还是 v2 codec 产出）归类到
 // 生命周期状态机——两套 codec 的 Decode 都包裹同一批哨兵错误
 // （codec.ErrFrameTooLarge、io.EOF、net.Error 超时），分类逻辑因此可以
@@ -325,6 +360,10 @@ func (c *Connection) handleDecodeError(err error) {
 		// 对端在两帧之间正常断开，是最常见的退出路径，沿用 Debug 级别。
 		slog.Debug("conn read failed", "connID", c.ConnID, "error", err)
 		c.lc.Transition(lifecycle.EventEOF)
+		if !c.waitForDispatch() {
+			// 超时也打断不再读响应的对端造成的阻塞写。
+			_ = c.Conn.Close()
+		}
 	default:
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
@@ -395,13 +434,17 @@ func (c *Connection) drainPendingWrites() {
 	for {
 		select {
 		case data := <-c.msgChan:
-			_ = c.write(data) // 尽力而为：关闭流程里，写失败只记录日志，不重试
+			if c.write(data) != nil {
+				return
+			}
 			continue
 		default:
 		}
 		select {
 		case data := <-c.msgBuffChan:
-			_ = c.write(data)
+			if c.write(data) != nil {
+				return
+			}
 			continue
 		default:
 		}
@@ -519,12 +562,7 @@ func (c *Connection) SendMsg(msgID string, data []byte) error {
 	// Closing 阶段写路径必须保持可用，否则在途请求处理完之后产出的响应会
 	// 因为连接被判定为"已关闭"而发不出去，这正是 bug①的病因。见
 	// kairnet/lifecycle 包顶部关于 Draining 与 Done 的注释。
-	select {
-	case c.msgChan <- packet:
-		return nil
-	case <-c.lc.Done():
-		return errConnClosed
-	}
+	return c.send(c.msgChan, packet)
 }
 
 func (c *Connection) SendBuffMsg(msgID string, data []byte) error {
@@ -532,12 +570,7 @@ func (c *Connection) SendBuffMsg(msgID string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	select {
-	case c.msgBuffChan <- packet:
-		return nil
-	case <-c.lc.Done():
-		return errConnClosed
-	}
+	return c.send(c.msgBuffChan, packet)
 }
 
 // SendRawMsg 实现 handler.Conn：写出一个已经编码好的完整帧，不经过
@@ -547,8 +580,16 @@ func (c *Connection) SendBuffMsg(msgID string, data []byte) error {
 // msgChan，写入仍然完全串行化在 Writer goroutine 里，不会与 v1 帧或彼此
 // 产生交织写入。
 func (c *Connection) SendRawMsg(frame []byte) error {
+	return c.send(c.msgChan, frame)
+}
+
+func (c *Connection) send(queue chan<- []byte, frame []byte) error {
+	// 已关闭时，不能让空闲的队列槽位与 Done 随机竞争并误报成功。
+	if c.lc.State() == lifecycle.Closed {
+		return errConnClosed
+	}
 	select {
-	case c.msgChan <- frame:
+	case queue <- frame:
 		return nil
 	case <-c.lc.Done():
 		return errConnClosed
