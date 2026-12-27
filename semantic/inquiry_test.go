@@ -51,3 +51,22 @@ func TestBlindInquiry(t *testing.T) {
 		t.Fatal("accepted wrong cut")
 	}
 }
+
+func TestNoLocalBridge(t *testing.T) {
+	ctx := context.Background()
+	base, _ := dataset(t, "", "")
+	m := semantic.KV()
+	direct, err := m.Discover(ctx, base, member.Source, 4)
+	if err != nil || len(direct.Candidates) != 0 {
+		t.Fatal(err, direct)
+	}
+	first := authority(t, "registry")
+	pending, err := m.Inquire(ctx, base, member, account, "m:M0", first)
+	if err != nil || pending.State != semantic.Pending || len(pending.Evidence) != 1 {
+		t.Fatal(err, pending)
+	}
+	result, err := m.Inquire(ctx, base, member, account, "m:M0", first, authority(t, "billing"))
+	if err != nil || result.State != semantic.Corroborated || len(result.Questions) != 2 || result.Evidence[1].Binding.Right.Key != "acct/X900" {
+		t.Fatal(err, result)
+	}
+}

@@ -102,8 +102,41 @@ func (s Study) Identify(ctx context.Context, left, right Family, key string, pee
 		return id, nil
 	}
 
+	return id.seek(ctx, s.snapshot, s.revision, s.discovery.Domain, left, right, row, peers)
+}
+
+// Inquire starts with just the two endpoint cuts. The first authorized bridge
+// proposes a binding. A second source must independently reproduce it.
+func (m Model) Inquire(ctx context.Context, s *evidence.Snapshot, left, right Family, key string, peers ...Peer) (Identity, error) {
+	id := Identity{State: Pending}
+	if err := ctx.Err(); err != nil {
+		return id, err
+	}
+	if s == nil || m.Decode == nil || !valid(m.Revision) || !valid(left.Source) || !valid(right.Source) || left.Source == right.Source || !valid(left.Template) || !valid(right.Template) || !valid(key) {
+		return id, belief.ErrInvalid
+	}
+	views := s.Sources()
+	pin, ok := views[left.Source].Lookup(key)
+	if !ok || !views[left.Source].Complete() || !views[right.Source].Complete() {
+		return id, ErrUnverified
+	}
+	payload, err := s.Resolve(pin)
+	if err != nil {
+		return id, err
+	}
+	family, _, err := m.decode(left.Source, key, payload)
+	if err != nil {
+		return id, err
+	}
+	if family != left {
+		return id, ErrUnverified
+	}
+	return id.seek(ctx, s, m.Revision, "", left, right, Binding{Left: pin}, peers)
+}
+
+func (id Identity) seek(ctx context.Context, base *evidence.Snapshot, revision, domain string, left, right Family, row Binding, peers []Peer) (Identity, error) {
 	// Validate the routing plan before disclosing the requested families.
-	seen := map[string]bool{s.discovery.Domain: true}
+	seen := map[string]bool{domain: true}
 	var routes []Peer
 	for _, p := range peers {
 		if p.Left != left || p.Right != right {
@@ -128,13 +161,13 @@ func (s Study) Identify(ctx context.Context, left, right Family, key string, pee
 		if err := ctx.Err(); err != nil {
 			return id, err
 		}
-		q := Inquiry{left, right, s.snapshot.Scope(), s.revision, p.Domain, p.Position}
+		q := Inquiry{left, right, base.Scope(), revision, p.Domain, p.Position}
 		id.Questions = append(id.Questions, q)
 		other, err := p.Ask(ctx, q)
 		if err != nil {
 			return id, err
 		}
-		if !q.Accepts(other) || !sameEndpoints(s.snapshot, other.snapshot, left, right) {
+		if !q.Accepts(other) || !sameEndpoints(base, other.snapshot, left, right) {
 			return id, ErrCutMismatch
 		}
 		path, err := other.alignment(ctx, left, right)
@@ -149,6 +182,9 @@ func (s Study) Identify(ctx context.Context, left, right Family, key string, pee
 		if !ok {
 			return id, ErrUnverified
 		}
+		if len(id.Evidence) == 0 {
+			row = proof
+		}
 		if slices.ContainsFunc(id.Evidence, func(a Attestation) bool { return a.Binding.Bridge.PayloadHash == proof.Bridge.PayloadHash }) {
 			return id, ErrRedundant
 		}
@@ -157,6 +193,9 @@ func (s Study) Identify(ctx context.Context, left, right Family, key string, pee
 			id.State = Conflicting
 			return id, nil
 		}
+	}
+	if len(id.Evidence) < 2 {
+		return id, nil
 	}
 	id.Role = routes[0].Role
 	id.State = Corroborated

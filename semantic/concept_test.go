@@ -14,7 +14,7 @@ import (
 var member = semantic.Family{Source: "members", Template: "m:*"}
 var account = semantic.Family{Source: "accounts", Template: "acct/*"}
 
-func bridge(t *testing.T, domain, variant string, limit int) (semantic.Study, evidence.Archive) {
+func dataset(t *testing.T, domain, variant string) (*evidence.Snapshot, evidence.Archive) {
 	t.Helper()
 	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
 	if err != nil {
@@ -58,14 +58,27 @@ func bridge(t *testing.T, domain, variant string, limit int) (semantic.Study, ev
 				j, k = 0, 0
 			}
 		}
+		if domain == "" {
+			continue
+		}
 		put(&c, fmt.Sprintf("row:%d", i), fmt.Sprintf(`{"f":"M%d","g":"X%d","origin":"%s"}`, j, 900-k, domain))
 	}
 	ctx := context.Background()
-	snap, err := evidence.Capture(ctx, db, evidence.Scope{Name: "test", Until: 10}, a, b, c)
+	sources := []evidence.Source{a, b}
+	if domain != "" {
+		sources = append(sources, c)
+	}
+	snap, err := evidence.Capture(ctx, db, evidence.Scope{Name: "test", Until: 10}, sources...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	study, err := semantic.KV().Investigate(ctx, db, snap, domain, 5, belief.Policy{MinDiscovery: 5, MinValidation: 3}, limit)
+	return snap, db
+}
+
+func bridge(t *testing.T, domain, variant string, limit int) (semantic.Study, evidence.Archive) {
+	t.Helper()
+	snap, db := dataset(t, domain, variant)
+	study, err := semantic.KV().Investigate(context.Background(), db, snap, domain, 5, belief.Policy{MinDiscovery: 5, MinValidation: 3}, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
