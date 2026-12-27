@@ -15,12 +15,14 @@ type SkipList struct {
 	size     int
 	level    int
 	head     *SkipNode
-	byteSize int64
+	byteSize int64       // 当前表内 key+value 的累计字节数
+	tails    []*SkipNode // 每层最后一个节点，空层指向 head
+	path     []*SkipNode // 写者独占的前驱查找暂存区
 
 	// maxLevel 与 p 是本表的层高上限与升层概率，构造时固定。此前它们是包级变量且在
 	// import 时取自全局配置，既无法按实例配置，也让测试改配置成为空操作。
 	maxLevel int
-	p        float64 // 当前表内 key+value 的累计字节数（覆盖写按增量维护）
+	p        float64
 }
 
 // SkipNode 是跳表节点。Next 的长度即该节点的层高。
@@ -32,14 +34,20 @@ type SkipNode struct {
 
 // newSkipList 创建一个新的空跳表
 func newSkipList(maxLevel int, p float64) *SkipList {
+	head := newSkipNode(maxLevel, nil, nil)
+	tails := make([]*SkipNode, maxLevel)
+	for i := range tails {
+		tails[i] = head
+	}
 	return &SkipList{
-		head:     newSkipNode(maxLevel, nil, nil),
+		head:     head,
+		tails:    tails,
 		maxLevel: maxLevel,
 		p:        p,
 	}
 }
 
-// NewEngine 创建新的 MemTable
+// newSkipNode 分配一个指定层高的节点。
 func newSkipNode(level int, key []byte, value []byte) *SkipNode {
 	return &SkipNode{
 		Next:  make([]*SkipNode, level),
@@ -57,7 +65,7 @@ func (sl *SkipList) randomLevel() int {
 	return level
 }
 
-// Size 返回 active 表中的元素个数
+// firstGTE 返回第一个键不小于 key 的节点。
 func (sl *SkipList) firstGTE(key []byte) *SkipNode {
 	p := sl.head
 	if p == nil {
@@ -71,12 +79,7 @@ func (sl *SkipList) firstGTE(key []byte) *SkipNode {
 	return p.Next[0]
 }
 
-// ScanRange 在 [start,end] 闭区间内升序遍历 active+dirty 合并后的最新可见键值，
-// 跳过墓碑(value==nil)，对每条命中调用 fn；fn 返回 false 可提前停止。
-// start/end 为空分别表示下界/上界不限。
-//
-// 全程持读锁：热窗口范围扫描有界且短，期间写入与 flush 会等待。fn 内若需在调用
-// 返回后继续持有 key/value，应自行拷贝——底层切片归 MemTable 所有。
+// search 区分墓碑（nil, true）与不存在（nil, false）。
 func (sl *SkipList) search(key []byte) ([]byte, bool) {
 	p := sl.head
 	for i := sl.level - 1; i >= 0; i-- {
@@ -91,20 +94,37 @@ func (sl *SkipList) search(key []byte) ([]byte, bool) {
 	return nil, false
 }
 
-// Put 插入或更新键值对，始终操作 active 表
-func (sl *SkipList) insert(key []byte, value []byte) int64 {
-	update := make([]*SkipNode, sl.maxLevel)
+// predecessors is used only by the serialized writer. Readers never
+// mutate the scratch path, even while a dirty table is being flushed.
+func (sl *SkipList) predecessors(key []byte) []*SkipNode {
+	if sl.path == nil {
+		sl.path = make([]*SkipNode, sl.maxLevel)
+	}
 	p := sl.head
-
 	for i := sl.level - 1; i >= 0; i-- {
 		for p.Next[i] != nil && bytes.Compare(p.Next[i].Key, key) < 0 {
 			p = p.Next[i]
 		}
-		update[i] = p
+		sl.path[i] = p
 	}
+	return sl.path
+}
 
+// Sorted imports append directly to the end of each participating level.
+// An out-of-order insert may still extend a sparse level's tail.
+func (sl *SkipList) insert(key []byte, value []byte) int64 {
+	update := sl.tails
+	var p *SkipNode
+	if tail := sl.tails[0]; tail != sl.head {
+		switch bytes.Compare(tail.Key, key) {
+		case 0:
+			p = tail
+		case 1:
+			update = sl.predecessors(key)
+			p = update[0].Next[0]
+		}
+	}
 	// 检查 key 是否已存在
-	p = p.Next[0]
 	if p != nil && bytes.Compare(p.Key, key) == 0 {
 		// key 已存在，更新值：byteSize 按新旧 value 差值调整
 		delta := int64(len(value)) - int64(len(p.Value))
@@ -127,6 +147,9 @@ func (sl *SkipList) insert(key []byte, value []byte) int64 {
 	for i := 0; i < newLevel; i++ {
 		newNode.Next[i] = update[i].Next[i]
 		update[i].Next[i] = newNode
+		if newNode.Next[i] == nil {
+			sl.tails[i] = newNode
+		}
 	}
 
 	sl.size++
@@ -135,19 +158,13 @@ func (sl *SkipList) insert(key []byte, value []byte) int64 {
 	return delta
 }
 
-// Delete 删除指定 key 的节点，始终操作 active 表
+// delete 物理移除节点。引擎的 Delete 通过 insert 写墓碑，以遮住旧表中的值。
 func (sl *SkipList) delete(key []byte) bool {
-	update := make([]*SkipNode, sl.maxLevel)
-	p := sl.head
-
-	for i := sl.level - 1; i >= 0; i-- {
-		for p.Next[i] != nil && bytes.Compare(p.Next[i].Key, key) < 0 {
-			p = p.Next[i]
-		}
-		update[i] = p
+	if sl.level == 0 {
+		return false
 	}
-
-	p = p.Next[0]
+	update := sl.predecessors(key)
+	p := update[0].Next[0]
 	if p == nil || bytes.Compare(p.Key, key) != 0 {
 		return false
 	}
@@ -157,12 +174,18 @@ func (sl *SkipList) delete(key []byte) bool {
 			break
 		}
 		update[i].Next[i] = p.Next[i]
+		if sl.tails[i] == p {
+			sl.tails[i] = update[i]
+		}
 	}
 
 	for sl.level > 0 && sl.head.Next[sl.level-1] == nil {
 		sl.level--
+		sl.path[sl.level] = nil
 	}
 
+	sl.byteSize -= int64(len(p.Key)) + int64(len(p.Value))
+	delete(sl.terms, string(p.Key))
 	sl.size--
 	return true
 }
