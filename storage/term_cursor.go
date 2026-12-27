@@ -33,7 +33,14 @@ func (m *Engine) termView() termView {
 	return termView{m.sst.untracked.Load(), m.termEpoch}
 }
 
+// TermStamp identifies one verified result in this process. It retains no
+// rows or table handles. The zero stamp never matches, even another zero.
+type TermStamp struct{ id *byte }
+
+func (s TermStamp) Same(other TermStamp) bool { return s.id != nil && s == other }
+
 type termPrefix struct {
+	stamp         TermStamp
 	fence         *termFence
 	view          termView
 	exact         []LogEntry
@@ -56,18 +63,26 @@ func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
 // ReadLimit rejects an oversized result without returning a partial selection.
 // Zero means unlimited. The limit counts only verified, visible rows.
 func (c *TermCursor) ReadLimit(ctx context.Context, maxRows int) ([]LogEntry, ProbeStats, error) {
+	rows, _, stats, err := c.ReadSince(ctx, maxRows, TermStamp{})
+	return rows, stats, err
+}
+
+// ReadSince checks the same visibility fences and limit as ReadLimit.
+// On success, stamp.Same(prior) means rows were omitted. Otherwise consume
+// the entire result, even if empty. Large uncached results have no stamp.
+func (c *TermCursor) ReadSince(ctx context.Context, maxRows int, prior TermStamp) ([]LogEntry, TermStamp, ProbeStats, error) {
 	if maxRows < 0 {
-		return nil, ProbeStats{}, ErrRowLimit
+		return nil, TermStamp{}, ProbeStats{}, ErrRowLimit
 	}
 	if c.engine == nil {
-		return nil, ProbeStats{}, ErrProjection
+		return nil, TermStamp{}, ProbeStats{}, ErrProjection
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, ProbeStats{}, err
+		return nil, TermStamp{}, ProbeStats{}, err
 	}
 	prev := c.prev.Load()
-	if rows, stats, err := c.cached(ctx, prev, maxRows); rows != nil || err != nil {
-		return rows, stats, err
+	if rows, stamp, stats, err := c.cached(ctx, prev, maxRows, prior); stats.ReusedResult || err != nil {
+		return rows, stamp, stats, err
 	}
 	// Only misses queue behind a scan. A cancelled waiter never needs
 	// the current reader to finish verification.
@@ -75,17 +90,17 @@ func (c *TermCursor) ReadLimit(ctx context.Context, maxRows int) ([]LogEntry, Pr
 	case c.gate <- struct{}{}:
 		defer func() { <-c.gate }()
 	case <-c.engine.stopCh:
-		return nil, ProbeStats{}, os.ErrClosed
+		return nil, TermStamp{}, ProbeStats{}, os.ErrClosed
 	case <-ctx.Done():
-		return nil, ProbeStats{}, ctx.Err()
+		return nil, TermStamp{}, ProbeStats{}, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, ProbeStats{}, err
+		return nil, TermStamp{}, ProbeStats{}, err
 	}
 	if latest := c.prev.Load(); latest != prev {
 		prev = latest
-		if rows, stats, err := c.cached(ctx, prev, maxRows); rows != nil || err != nil {
-			return rows, stats, err
+		if rows, stamp, stats, err := c.cached(ctx, prev, maxRows, prior); stats.ReusedResult || err != nil {
+			return rows, stamp, stats, err
 		}
 	}
 	// probeTerms clones the maps before applying overlays. Publish the
@@ -97,29 +112,33 @@ func (c *TermCursor) ReadLimit(ctx context.Context, maxRows int) ([]LogEntry, Pr
 	rows, stats, err := c.engine.probeTerms(ctx, &next, maxRows, c.revision, c.terms...)
 	if err == errVerifiedOverflow {
 		c.prev.Store(&next)
-		return nil, stats, ErrRowLimit
+		return nil, TermStamp{}, stats, ErrRowLimit
 	}
-	if err == nil {
-		c.prev.Store(&next)
+	if err != nil {
+		return nil, TermStamp{}, stats, err
 	}
-	return rows, stats, err
+	if next.exact != nil {
+		next.stamp = TermStamp{new(byte)}
+	}
+	c.prev.Store(&next)
+	return rows, next.stamp, stats, nil
 }
 
-func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) ([]LogEntry, ProbeStats, error) {
+func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int, prior TermStamp) ([]LogEntry, TermStamp, ProbeStats, error) {
 	if prev == nil || (prev.exact == nil && (maxRows == 0 || maxRows > prev.over)) {
-		return nil, ProbeStats{}, nil
+		return nil, TermStamp{}, ProbeStats{}, nil
 	}
 	m := c.engine
 	m.mu.RLock()
 	if m.closed {
 		m.mu.RUnlock()
-		return nil, ProbeStats{}, os.ErrClosed
+		return nil, TermStamp{}, ProbeStats{}, os.ErrClosed
 	}
 	current := m.termView()
 	ok := m.unchanged(prev, current)
 	m.mu.RUnlock()
 	if !ok {
-		return nil, ProbeStats{}, nil
+		return nil, TermStamp{}, ProbeStats{}, nil
 	}
 	if current != prev.view && ctx.Err() == nil {
 		// Advance the watermark without copying immutable rows. A slow reader
@@ -130,9 +149,12 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) 
 	}
 	stats := ProbeStats{ReusedResult: true, ReusedTables: len(m.sst.Metas())}
 	if prev.over > 0 || (maxRows > 0 && len(prev.exact) > maxRows) {
-		return nil, stats, ErrRowLimit
+		return nil, TermStamp{}, stats, ErrRowLimit
 	}
-	return copyResult(prev.exact), stats, ctx.Err()
+	if prev.stamp.Same(prior) {
+		return nil, prev.stamp, stats, ctx.Err()
+	}
+	return copyResult(prev.exact), prev.stamp, stats, ctx.Err()
 }
 
 func (prev *termPrefix) reuse(tables []termTable) int {
