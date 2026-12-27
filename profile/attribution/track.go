@@ -149,7 +149,7 @@ func (t *Tracker) project(ctx context.Context, prev *Tracker, r *Report) (map[st
 			t.routes[g] = append(t.routes[g], alias)
 		}
 		if prev != nil {
-			r.checkWithdrawal(prev.graph, alias, f)
+			r.checkWithdrawal(prev.graph, alias, f["target"], f["value"])
 		}
 		return nil
 	}
@@ -217,14 +217,14 @@ func projectDecision(d Decision) (dependency.Fields, error) {
 	return f, nil
 }
 
-func (r *Report) checkWithdrawal(prev *dependency.Graph, alias string, fields dependency.Fields) {
+func (r *Report) checkWithdrawal(prev *dependency.Graph, alias string, target, value []byte) {
 	proof, ok := prev.Projected(alias, "proof")
 	if !ok {
 		return
 	}
 	oldTarget, _ := prev.Projected(alias, "target")
 	oldValue, _ := prev.Projected(alias, "value")
-	if bytes.Equal(oldTarget, fields["target"]) && bytes.Equal(oldValue, fields["value"]) {
+	if bytes.Equal(oldTarget, target) && bytes.Equal(oldValue, value) {
 		return
 	}
 	if r.Withdrawn == nil {
