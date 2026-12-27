@@ -10,7 +10,7 @@ import (
 	"github.com/ChronoBrew/KairosFlux/profile"
 )
 
-// FeedReader shares only simultaneous work within one authorization scope.
+// FeedReader shares verified work within one authorization scope.
 // Consumer positions and acknowledgements are never shared.
 type FeedReader struct {
 	feed  Feed
@@ -41,13 +41,17 @@ type flight struct {
 // Cancel access before changing permissions. Use separate readers across
 // authorization boundaries. Archives and callbacks must support concurrency.
 func (f Feed) Bind(access context.Context, b Bindings, rules ...dependency.Rule) *FeedReader {
+	return f.bind(access, nil, b, rules)
+}
+
+func (f Feed) bind(access context.Context, window *recentPair, b Bindings, rules []dependency.Rule) *FeedReader {
 	b.Studies = maps.Clone(b.Studies)
 	b.Definition.Steps = slices.Clone(b.Definition.Steps)
 	rules = slices.Clone(rules)
 	return &FeedReader{feed: f, group: &readGroup{
 		access: access, slots: make(chan struct{}, maxActiveRestores), pending: make(map[publication]*flight),
 		load: func(ctx context.Context, p publication) (*Delivery, error) {
-			return f.resolve(ctx, p, b, rules)
+			return f.resolve(ctx, p, b, rules, window)
 		},
 	}}
 }
@@ -112,6 +116,11 @@ func (g *readGroup) read(ctx context.Context, p publication) (*Delivery, error) 
 	}
 	d := task.result
 	tracker := *d.Tracker
+	// Isolate even a caller replacing the exported Graph value in place.
+	if tracker.graph != nil {
+		graph := *tracker.graph
+		tracker.graph = &graph
+	}
 	return &Delivery{Tracker: &tracker, Changed: slices.Clone(d.Changed), Withdrawn: maps.Clone(d.Withdrawn)}, nil
 }
 

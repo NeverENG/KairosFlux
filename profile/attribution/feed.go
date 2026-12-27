@@ -170,7 +170,7 @@ func (d *Delivery) Ack(ctx context.Context) (bool, error) {
 // The same bindings and rules must be valid for both historical checkpoints.
 func (f Feed) Next(ctx context.Context, consumer string, b Bindings, rules ...dependency.Rule) (*Delivery, error) {
 	return f.next(ctx, consumer, func(ctx context.Context, p publication) (*Delivery, error) {
-		return f.resolve(ctx, p, b, rules)
+		return f.resolve(ctx, p, b, rules, nil)
 	})
 }
 
@@ -234,26 +234,38 @@ func (f Feed) next(ctx context.Context, consumer string, resolve func(context.Co
 }
 
 // Restore the evidence transition separately from the consumer's progress.
-func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []dependency.Rule) (*Delivery, error) {
-	next, err := Restore(ctx, f.Store, p.Checkpoint, b, rules...)
+func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []dependency.Rule, w *recentPair) (*Delivery, error) {
+	last := w.snapshot()
+	if last.result != nil && last.key == p {
+		return last.result, nil
+	}
+	open := func(id string) (*Tracker, error) {
+		if tr := last.lookup(p.Contract, id); tr != nil {
+			return tr, nil
+		}
+		tr, err := Restore(ctx, f.Store, id, b, rules...)
+		if err != nil {
+			return nil, err
+		}
+		if tr.contractID() != p.Contract {
+			return nil, ErrFeed
+		}
+		return tr, nil
+	}
+	next, err := open(p.Checkpoint)
 	if err != nil {
 		return nil, err
 	}
-	if next.contractID() != p.Contract {
-		return nil, ErrFeed
-	}
 	d := &Delivery{Tracker: next}
 	if p.Previous == p.Checkpoint {
+		w.remember(ctx, transition{key: p, previous: next, result: d})
 		return d, nil
 	}
 	var prev *Tracker
 	if p.Previous != "" {
-		prev, err = Restore(ctx, f.Store, p.Previous, b, rules...)
+		prev, err = open(p.Previous)
 		if err != nil {
 			return nil, err
-		}
-		if prev.contractID() != p.Contract {
-			return nil, ErrFeed
 		}
 	}
 	var report Report
@@ -273,5 +285,6 @@ func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []de
 	}
 	slices.Sort(d.Changed)
 	d.Withdrawn = report.Withdrawn
+	w.remember(ctx, transition{key: p, previous: prev, result: d})
 	return d, nil
 }
