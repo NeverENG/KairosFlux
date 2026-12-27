@@ -75,8 +75,12 @@ func newSSTableIteratorFrom(ss *SSTable, meta *SSTableMeta, start []byte) (*ssta
 	if err != nil {
 		return nil, err
 	}
-	if len(start) > 0 {
+	if bytes.Compare(start, meta.MinKey) > 0 {
 		it.skipBlocks(start)
+		if it.err != nil {
+			it.Close()
+			return nil, it.err
+		}
 	}
 	return it, nil
 }
@@ -105,7 +109,9 @@ func (it *sstableIterator) skipBlocks(start []byte) {
 		return
 	}
 	it.pos, it.rr.pos = off, off
-	it.r.Reset(it.rr)
+	if it.r != nil {
+		it.r.Reset(it.rr)
+	}
 }
 
 // newSSTableIterator 取得共享句柄引用并定位到数据区起点。
@@ -120,17 +126,11 @@ func newSSTableIterator(ss *SSTable, meta *SSTableMeta) (*sstableIterator, error
 		ss.closeRef(path)
 		return nil, err
 	}
-	size := iterReadBufSize
-	if dataEnd > 0 && dataEnd < int64(size) {
-		size = int(dataEnd)
-	}
-	rr := &readAtReader{f: f}
 	return &sstableIterator{
 		f:       f,
 		ss:      ss,
 		path:    path,
-		rr:      rr,
-		r:       bufio.NewReaderSize(rr, size),
+		rr:      &readAtReader{f: f},
 		dataEnd: dataEnd,
 		meta:    meta,
 	}, nil
@@ -182,6 +182,11 @@ func (it *sstableIterator) Next() bool {
 	if remaining < 8 {
 		it.err = io.ErrUnexpectedEOF
 		return false
+	}
+
+	// 只在第一次实际读行时创建缓冲，区间迭代器可从上一张表移交缓冲。
+	if it.r == nil {
+		it.r = bufio.NewReaderSize(it.rr, int(min(it.dataEnd, iterReadBufSize)))
 	}
 
 	if _, err := io.ReadFull(it.r, it.hdr[:]); err != nil {
@@ -281,17 +286,36 @@ func (it *sliceIterator) Value() []byte {
 func (it *sliceIterator) Err() error   { return nil }
 func (it *sliceIterator) Close() error { return nil }
 
-// rangeIterator 把底层源裁剪到 [start,end] 闭区间：跳过小于 start 的条目，越过 end 即结束。
-// start/end 为 nil 表示该侧不限。
+// rangeIterator 串联按发布时间连续且键区间严格递增的表。
+// 每个键至多落在其中一张表里，整段可共用一个归并优先级和读缓冲。
+// 相交、同端点或未知上界的表保持独立，仍由归并器判断新旧。
 type rangeIterator struct {
-	src   entryIterator
-	start []byte
-	end   []byte
-	done  bool
+	tables     []*sstableIterator
+	pos        int
+	start, end []byte
+	done       bool
 }
 
-func newRangeIterator(src entryIterator, start, end []byte) *rangeIterator {
-	return &rangeIterator{src: src, start: start, end: end}
+func (it *rangeIterator) appendTable(table *sstableIterator) bool {
+	if it == nil {
+		return false
+	}
+	last := it.tables[len(it.tables)-1].meta
+	if !last.MaxKeyKnown || !table.meta.MaxKeyKnown || bytes.Compare(last.MaxKey, table.meta.MinKey) >= 0 {
+		return false
+	}
+	it.tables = append(it.tables, table)
+	return true
+}
+
+func (it *rangeIterator) moveTo(i int) {
+	prev, next := it.tables[it.pos], it.tables[i]
+	it.pos = i
+	if prev.r != nil && int64(prev.r.Size()) >= min(next.dataEnd, iterReadBufSize) {
+		next.r = prev.r
+		next.r.Reset(next.rr)
+	}
+	prev.r = nil
 }
 
 func (it *rangeIterator) skipBefore(target []byte) {
@@ -299,31 +323,53 @@ func (it *rangeIterator) skipBefore(target []byte) {
 		it.done = true
 		return
 	}
-	if table, ok := it.src.(*sstableIterator); ok {
+	if len(it.tables) > 1 {
+		rest := it.tables[it.pos:]
+		n := sort.Search(len(rest), func(j int) bool { return bytes.Compare(rest[j].meta.MaxKey, target) >= 0 })
+		if n == len(rest) {
+			it.done = true
+			return
+		}
+		if n > 0 {
+			it.moveTo(it.pos + n)
+		}
+	}
+	table := it.tables[it.pos]
+	if bytes.Compare(target, table.meta.MinKey) > 0 {
 		table.skipBlocks(target)
 	}
 }
 
 func (it *rangeIterator) Next() bool {
-	if it.done {
-		return false
-	}
-	for it.src.Next() {
-		k := it.src.Key()
+	for !it.done {
+		table := it.tables[it.pos]
+		if !table.Next() {
+			if table.Err() != nil || it.pos+1 == len(it.tables) {
+				it.done = true
+				return false
+			}
+			it.moveTo(it.pos + 1)
+			continue
+		}
+		k := table.Key()
 		if len(it.start) > 0 && bytes.Compare(k, it.start) < 0 {
-			continue // 尚未到下界
+			continue
 		}
 		if len(it.end) > 0 && bytes.Compare(k, it.end) > 0 {
-			it.done = true // 源为升序，越过上界即可停
+			it.done = true
 			return false
 		}
 		return true
 	}
-	it.done = true
 	return false
 }
 
-func (it *rangeIterator) Key() []byte   { return it.src.Key() }
-func (it *rangeIterator) Value() []byte { return it.src.Value() }
-func (it *rangeIterator) Err() error    { return it.src.Err() }
-func (it *rangeIterator) Close() error  { return it.src.Close() }
+func (it *rangeIterator) Key() []byte   { return it.tables[it.pos].Key() }
+func (it *rangeIterator) Value() []byte { return it.tables[it.pos].Value() }
+func (it *rangeIterator) Err() error    { return it.tables[it.pos].Err() }
+func (it *rangeIterator) Close() error {
+	for _, table := range it.tables {
+		table.Close()
+	}
+	return nil
+}

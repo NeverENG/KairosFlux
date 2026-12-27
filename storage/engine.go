@@ -235,7 +235,8 @@ func (m *Engine) pinScan(start, end []byte, bestEffort bool) ([]entryIterator, e
 	metas := m.sst.Metas() // 不可变快照，按落盘先后升序（最旧在前）
 
 	// 源序即新旧序：srcIdx 越大越新，归并去重时保留它。
-	sources := make([]entryIterator, 0, len(metas)+2)
+	var run *rangeIterator
+	var sources []entryIterator
 	for i, meta := range metas {
 		// 先按 [MinKey,MaxKey] 排除与扫描区间无交集的文件，避免为它白开一个迭代器。
 		// 对按游标推进的扫描，跳过游标之前的文件，避免文件打开数量随数据规模增长。
@@ -256,7 +257,10 @@ func (m *Engine) pinScan(start, end []byte, bestEffort bool) ([]entryIterator, e
 			}
 			return nil, fmt.Errorf("scan SSTable %s: %w", meta.Filepath, err)
 		}
-		sources = append(sources, newRangeIterator(it, start, end))
+		if !run.appendTable(it) {
+			run = &rangeIterator{tables: []*sstableIterator{it}, start: start, end: end}
+			sources = append(sources, run)
+		}
 	}
 	if len(dirtyEntries) > 0 {
 		sources = append(sources, newSliceIterator(dirtyEntries))
