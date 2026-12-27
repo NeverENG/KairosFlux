@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ChronoBrew/KairosFlux/internal/credit"
 	"github.com/ChronoBrew/KairosFlux/internal/metrics"
@@ -26,10 +27,11 @@ import (
 // 读顺序 active → dirty → SSTable；写入受字节级信用背压约束，超预算即阻塞等待 flush
 // 归还信用。后台两个协程分别负责 flush 与 compaction。
 type Engine struct {
-	termEpoch uint64 // protected by mu; increments on every projected overlay change
-	active    *SkipList
-	dirty     *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
-	mu        sync.RWMutex
+	termPrefetch atomic.Bool
+	termEpoch    uint64 // protected by mu; increments on every projected overlay change
+	active       *SkipList
+	dirty        *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
+	mu           sync.RWMutex
 
 	// flushCh 与 compactCh 是纯信号：值不携带信息，故用 struct{}。缓冲 1 + 非阻塞发送
 	// 使重复触发被合并为一次待处理信号。

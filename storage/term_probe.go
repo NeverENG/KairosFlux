@@ -81,10 +81,8 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 	if skip > 0 {
 		p.hits = maps.Clone(prev.hits)
 	}
-	for _, t := range tables[skip:] {
-		if err := p.scan(ctx, t, revision); err != nil {
-			return nil, p.stats, err
-		}
+	if err := m.scanCandidates(ctx, &p, tables[skip:], revision); err != nil {
+		return nil, p.stats, err
 	}
 	var next termPrefix
 	if prev != nil {
@@ -317,6 +315,10 @@ func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) bool {
 }
 
 func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
+	return p.scanWithMatches(ctx, t, revision, nil)
+}
+
+func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision string, prepared []stripeMatch) error {
 	if p.buffer == nil {
 		p.buffer = bufio.NewReaderSize(nil, iterReadBufSize)
 	}
@@ -344,7 +346,7 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		return nil
 	}
 	var f *os.File
-	if p.anchors == nil {
+	if p.anchors == nil && len(prepared) == 0 {
 		f, _ = os.Open(t.path + termSuffix)
 	}
 	if f != nil {
@@ -375,7 +377,12 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 			return err
 		}
 		if p.anchors == nil && i%stripeBlocks == 0 {
-			indexed = p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
+			if len(prepared) != 0 {
+				stripe := &prepared[i/stripeBlocks]
+				indexed, masks = stripe.indexed, stripe.rows
+			} else {
+				indexed = p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
+			}
 		}
 		mask := masks[i%stripeBlocks]
 		if p.anchors != nil {
