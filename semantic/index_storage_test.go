@@ -53,11 +53,15 @@ func TestSemanticBlockPruning(t *testing.T) {
 	put(8192, 2, 100000)
 	query(0)
 	db.Flush()
-	if got := query(0); got.ReusedTables != 1 {
+	if got := query(0); !got.ReusedResult || got.ReusedTables != 2 {
 		t.Fatal(got)
 	}
 	db.CompactSSTable(0)
-	if got := query(0); got.ReusedTables != 0 {
+	if got := query(0); !got.ReusedResult || got.ReusedTables != 1 {
+		t.Fatal(got)
+	}
+	put(8192, 3, 8192)
+	if got := query(1); got.ReusedResult || got.ReusedTables != 0 {
 		t.Fatal(got)
 	}
 }

@@ -60,12 +60,12 @@ func (f *termFence) affected(change termChange) bool {
 }
 
 // The caller holds m.mu for a bounded check. Never carry a proof across
-// publication, an incomplete history, or a result that exceeded its limit.
+// an untracked change, an incomplete history, or a result that exceeded its limit.
 func (m *Engine) unchanged(prev *termPrefix, current termView) bool {
 	if current == prev.view {
 		return true
 	}
-	if prev.fence == nil || prev.view.tables != current.tables || current.epoch-prev.view.epoch > termWindow || m.termChanges == nil {
+	if prev.fence == nil || prev.view.untracked != current.untracked || current.epoch-prev.view.epoch > termWindow || m.termChanges == nil {
 		return false
 	}
 	for epoch := prev.view.epoch; epoch != current.epoch; epoch++ {

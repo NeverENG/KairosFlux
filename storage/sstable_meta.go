@@ -14,6 +14,13 @@ import (
 )
 
 func (ss *SSTable) publishMetas() {
+	ss.untracked.Add(1)
+	ss.publishLayout()
+}
+
+// Only use this for a proven logical no-op. The physical prefix cache
+// still compares every input's identity, regardless of this generation.
+func (ss *SSTable) publishLayout() {
 	snap := make([]*SSTableMeta, len(ss.metas))
 	copy(snap, ss.metas)
 	ss.snapshot.Store(&snap)
@@ -133,10 +140,18 @@ func (ss *SSTable) Metas() []*SSTableMeta {
 }
 
 func (ss *SSTable) AddMeta(meta *SSTableMeta) {
+	ss.appendMeta(meta, false)
+}
+
+func (ss *SSTable) appendMeta(meta *SSTableMeta, fromDirty bool) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	ss.metas = append(ss.metas, meta)
-	ss.publishMetas()
+	if fromDirty {
+		ss.publishLayout()
+	} else {
+		ss.publishMetas()
+	}
 }
 
 func (ss *SSTable) RemoveMeta(target *SSTableMeta) {
@@ -194,6 +209,8 @@ func (ss *SSTable) addMerged(meta, newest *SSTableMeta, retire []*SSTableMeta) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	at := slices.Index(ss.metas, newest)
+	// Only a complete, ordered, contiguous replacement preserves shadowing.
+	same := len(retire) > 0 && at+1 >= len(retire) && slices.Equal(ss.metas[at+1-len(retire):at+1], retire)
 	if at < 0 {
 		ss.metas = append(ss.metas, meta)
 	} else {
@@ -202,7 +219,11 @@ func (ss *SSTable) addMerged(meta, newest *SSTableMeta, retire []*SSTableMeta) {
 	if len(removed) > 0 {
 		ss.metas = slices.DeleteFunc(ss.metas, func(m *SSTableMeta) bool { return removed[m] })
 	}
-	ss.publishMetas()
+	if same {
+		ss.publishLayout()
+	} else {
+		ss.publishMetas()
+	}
 }
 
 // Include merged frontiers and even files that cannot currently be decoded.

@@ -66,8 +66,11 @@ type SSTable struct {
 	// 读路径（每次点查都要遍历元数据）从 snapshot 无锁读取，避免逐次加锁与整表拷贝。
 	// 写侧为 copy-on-write：变更频率为 flush / compaction 级，远低于读。
 	// 快照按值不可变——调用方只可读取，不得原地修改其元素顺序或内容。
-	metas      []*SSTableMeta
-	snapshot   atomic.Pointer[[]*SSTableMeta]
+	metas    []*SSTableMeta
+	snapshot atomic.Pointer[[]*SSTableMeta]
+	// Untracked logical writes (bulk import, retention, metadata reload)
+	// invalidate cursors. Moving already tracked rows does not.
+	untracked  atomic.Uint64
 	mu         sync.RWMutex
 	indexCache map[string]*blockIndex
 	idxMu      sync.RWMutex

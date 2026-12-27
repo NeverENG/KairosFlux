@@ -265,11 +265,8 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, err
 	// must wait for all readers of the old metadata to acquire file refs.
 	m.sst.mu.RLock()
 	defer m.sst.mu.RUnlock()
-	p.view = termView{m.sst.snapshot.Load(), m.termEpoch}
-	var metas []*SSTableMeta
-	if p.view.tables != nil {
-		metas = *p.view.tables
-	}
+	p.view = m.termView()
+	metas := m.sst.Metas()
 	var size int
 	for _, sl := range []*SkipList{m.dirty, m.active} {
 		if sl != nil {

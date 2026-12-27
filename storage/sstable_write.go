@@ -72,7 +72,7 @@ func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
 	return ss.writeTable(entries, nil, false)
 }
 
-func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature, pressure bool) error {
+func (ss *SSTable) writeTable(entries []LogEntry, dirty *SkipList, pressure bool) error {
 	if len(entries) == 0 {
 		return ErrNoEntries
 	}
@@ -107,6 +107,10 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature,
 
 	terms := ss.l0Terms(fullPath, len(entries), pressure)
 	defer terms.abort()
+	var prepared map[string]signature
+	if dirty != nil {
+		prepared = dirty.terms
+	}
 	enc := newTableEncoder(file, len(entries))
 	for _, entry := range entries {
 		terms.observe(entry.Key, entry.Value, prepared)
@@ -131,7 +135,7 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature,
 		Size:        size,
 		MaxKeyKnown: true,
 	}
-	ss.AddMeta(meta)
+	ss.appendMeta(meta, dirty != nil)
 	flushBytesWritten.Add(size)
 	flushTablesWritten.Add(1)
 	if terms != nil {

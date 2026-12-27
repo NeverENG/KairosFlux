@@ -22,11 +22,15 @@ type TermCursor struct {
 	prev     atomic.Pointer[termPrefix]
 }
 
-// A new metadata publication changes the pointer, even for equal file counts.
-// The epoch also covers in-place overwrites and tombstones in memory.
+// A query observes logical changes, not file placement. Every change is
+// either in the bounded write history or fenced by the untracked generation.
 type termView struct {
-	tables *[]*SSTableMeta
-	epoch  uint64
+	untracked, epoch uint64
+}
+
+// Caller holds m.mu. A full probe also holds sst.mu while pinning files.
+func (m *Engine) termView() termView {
+	return termView{m.sst.untracked.Load(), m.termEpoch}
 }
 
 type termPrefix struct {
@@ -111,7 +115,7 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) 
 		m.mu.RUnlock()
 		return nil, ProbeStats{}, os.ErrClosed
 	}
-	current := termView{m.sst.snapshot.Load(), m.termEpoch}
+	current := m.termView()
 	ok := m.unchanged(prev, current)
 	m.mu.RUnlock()
 	if !ok {
@@ -124,10 +128,7 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) 
 		next.view = current
 		c.prev.CompareAndSwap(prev, &next)
 	}
-	stats := ProbeStats{ReusedResult: true}
-	if current.tables != nil {
-		stats.ReusedTables = len(*current.tables)
-	}
+	stats := ProbeStats{ReusedResult: true, ReusedTables: len(m.sst.Metas())}
 	if prev.over > 0 || (maxRows > 0 && len(prev.exact) > maxRows) {
 		return nil, stats, ErrRowLimit
 	}

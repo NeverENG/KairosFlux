@@ -440,6 +440,15 @@ func (m *Engine) Flush() {
 	m.flush(false)
 }
 
+func (m *Engine) retireDirty(before uint64) {
+	m.dirty = nil
+	// An external publication may have followed the new table while
+	// readers still saw dirty on top. Retiring it can reveal another value.
+	if before != m.sst.untracked.Load() {
+		m.termEpoch += termWindow + 1
+	}
+}
+
 func (m *Engine) flush(pressureOnly bool) {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
@@ -455,12 +464,13 @@ func (m *Engine) flush(pressureOnly bool) {
 		m.active = newSkipList(m.opts.SkipListMaxLevel, m.opts.SkipListP)
 	}
 	dirty := m.dirty
+	before := m.sst.untracked.Load()
 	m.mu.Unlock()
 
 	slog.Debug("flushing memtable", "entries", dirty.size)
 
 	allEntries := collectAllEntry(dirty)
-	err := m.sst.writeTable(allEntries, dirty.terms, pressureOnly)
+	err := m.sst.writeTable(allEntries, dirty, pressureOnly)
 	if err != nil {
 		slog.Error("flush error", "error", err)
 		m.StartFlush() // 重试；dirty 保留不丢数据，信用待重试成功后再释放
@@ -469,9 +479,7 @@ func (m *Engine) flush(pressureOnly bool) {
 
 	m.mu.Lock()
 	freed := dirty.byteSize
-	m.dirty = nil
-	// A reader may have pinned the new table before this overlay retired.
-	m.termEpoch += termWindow + 1
+	m.retireDirty(before)
 	m.mu.Unlock()
 
 	m.credits.Release(freed) // 归还信用，唤醒被背压阻塞的写

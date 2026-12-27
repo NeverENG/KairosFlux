@@ -305,7 +305,7 @@ func TestCursorResultLifetime(t *testing.T) {
 		check(n, true)
 	}
 	db.Flush()
-	check(1, false)
+	check(1, true)
 	check(1, true)
 	if err := db.Delete([]byte("k")); err != nil {
 		t.Fatal(err)
@@ -313,7 +313,7 @@ func TestCursorResultLifetime(t *testing.T) {
 	check(0, false)
 	check(0, true)
 	db.Flush()
-	check(0, false)
+	check(0, true)
 	if err := db.FlushToSSTable([]LogEntry{{Key: []byte("k"), Value: []byte("yes")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +389,8 @@ func TestCursorRowLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(1, 2, false)
+	db.Flush()
+	reject(1, 0, true)
 	if err := db.Delete([]byte("c")); err != nil {
 		t.Fatal(err)
 	}

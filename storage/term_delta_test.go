@@ -46,7 +46,7 @@ func TestTermFenceVisibility(t *testing.T) {
 	put("v", "red")
 	check(1, false)
 	db.Flush()
-	check(1, false)
+	check(1, true)
 	if err := db.Delete([]byte("ptr/v")); err != nil {
 		t.Fatal(err)
 	}
@@ -104,17 +104,17 @@ func TestTermFenceWithoutPrefix(t *testing.T) {
 	if retain(p.hits) != nil {
 		t.Fatal("expected dropped prefix")
 	}
-	prev := termPrefix{fence: p.fence(), view: termView{db.sst.snapshot.Load(), 0}}
+	prev := termPrefix{fence: p.fence(), view: termView{db.sst.untracked.Load(), 0}}
 	if err := db.Delete([]byte("other")); err != nil {
 		t.Fatal(err)
 	}
-	if !db.unchanged(&prev, termView{prev.view.tables, db.termEpoch}) {
+	if !db.unchanged(&prev, termView{prev.view.untracked, db.termEpoch}) {
 		t.Fatal("unrelated update")
 	}
 	if err := db.Delete([]byte("k")); err != nil {
 		t.Fatal(err)
 	}
-	if db.unchanged(&prev, termView{prev.view.tables, db.termEpoch}) {
+	if db.unchanged(&prev, termView{prev.view.untracked, db.termEpoch}) {
 		t.Fatal("missed deletion")
 	}
 }
