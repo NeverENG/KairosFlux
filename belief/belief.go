@@ -1,0 +1,312 @@
+// Package belief tests scoped universal hypotheses against immutable evidence.
+// An operator judges a single case. The kernel owns sampling, provenance,
+// counterexamples, revision tracking and the promotion policy.
+package belief
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"unicode/utf8"
+
+	"github.com/ChronoBrew/KairosFlux/dependency"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
+)
+
+var ErrInvalid = errors.New("belief: invalid hypothesis, program or evidence binding")
+
+type Hypothesis struct {
+	Domain             string // source whose keys define the population
+	Operator, Revision string
+	Parameters         []byte
+}
+
+// ID is independent of the snapshot. The same proposition can be challenged
+// again after a correction without silently changing its meaning.
+func (h Hypothesis) ID() string {
+	b, _ := json.Marshal(h)
+	return temporal.HashPayload(b)
+}
+
+type Verdict string
+
+const (
+	Supports    Verdict = "supports"
+	Contradicts Verdict = "contradicts"
+	Outside     Verdict = "outside" // antecedent is known to be false
+	Unknown     Verdict = "unknown"
+)
+
+type State string
+
+const (
+	Inconclusive State = "inconclusive"
+	Supported    State = "supported"
+	Refuted      State = "refuted"
+)
+
+type Policy struct {
+	MinDiscovery, MinValidation int
+}
+
+type Counts struct{ Supports, Contradicts, Outside, Unknown int }
+type Verification struct {
+	Discovery, Validation Counts
+	Complete              bool
+	State                 State
+}
+
+// ValidationKey assigns the same logical case to the same partition across
+// sources and revisions. Roughly a quarter are reserved for validation.
+func ValidationKey(key string) bool { return sha256.Sum256([]byte("kf:holdout:v1:" + key))[0] < 64 }
+
+// Program is deterministic. Compile must validate the opaque parameters and
+// return a case-local evaluator. Bump Revision when semantics change.
+type Program struct {
+	Operator, Revision string
+	Compile            func([]byte) (Check, error)
+}
+type Check func(context.Context, *Case) (Verdict, error)
+
+// Case only permits aligned reads of the current key. All reads, even misses,
+// become dependencies. The view must not escape the callback.
+type Case struct {
+	key     string
+	view    *dependency.View
+	missing bool
+}
+
+func (c *Case) Key() string { return c.key }
+func (c *Case) Payload(source string) ([]byte, bool) {
+	b, ok := c.view.Payload(source, c.key)
+	if !ok {
+		c.missing = true
+	}
+	return b, ok
+}
+
+type trial struct {
+	Verdict Verdict
+	Sources []string
+}
+
+type record struct {
+	Snapshot, Parent string
+	Hypothesis       Hypothesis
+	Policy           Policy
+	Trials           map[string]trial
+}
+
+// Belief is an immutable revision. The operator is supplied by trusted code,
+// never deserialized from an agent's proposal.
+type Belief struct {
+	store    evidence.Archive
+	snapshot *evidence.Snapshot
+	program  Program
+	check    Check
+	rec      record
+	id       string
+	result   Verification
+}
+
+func (b *Belief) ID() string                 { return b.id }
+func (b *Belief) SnapshotID() string         { return b.rec.Snapshot }
+func (b *Belief) ParentID() string           { return b.rec.Parent }
+func (b *Belief) Verification() Verification { return b.result }
+func (b *Belief) Hypothesis() Hypothesis {
+	h := b.rec.Hypothesis
+	h.Parameters = slices.Clone(h.Parameters)
+	return h
+}
+
+// Witness includes every exact revision consumed, plus addresses of misses.
+// Absence is relative to Snapshot and cannot be transferred to another cut.
+type Witness struct {
+	Snapshot, Key string
+	Verdict       Verdict
+	Validation    bool
+	Pins          []evidence.Ref
+	Missing       []string
+}
+
+func (b *Belief) Explain(key string) (Witness, bool) {
+	t, ok := b.rec.Trials[key]
+	if !ok {
+		return Witness{}, false
+	}
+	w := Witness{Snapshot: b.rec.Snapshot, Key: key, Verdict: t.Verdict, Validation: ValidationKey(key)}
+	sources := b.snapshot.Sources()
+	for _, name := range t.Sources {
+		if pin, found := sources[name].Lookup(key); found {
+			w.Pins = append(w.Pins, pin)
+		} else {
+			w.Missing = append(w.Missing, name)
+		}
+	}
+	return w, true
+}
+
+// Counterexamples returns a deterministic prefix, in key order.
+func (b *Belief) Counterexamples(limit int) []Witness {
+	if limit <= 0 {
+		return nil
+	}
+	var keys []string
+	for k, t := range b.rec.Trials {
+		if t.Verdict == Contradicts {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var result []Witness
+	for _, k := range keys[:min(limit, len(keys))] {
+		w, _ := b.Explain(k)
+		result = append(result, w)
+	}
+	return result
+}
+
+func valid(s string) bool { return s != "" && utf8.ValidString(s) }
+func compile(s *evidence.Snapshot, h Hypothesis, p Program, policy Policy) (Check, error) {
+	if s == nil || s.ID() == "" || !valid(h.Domain) || !valid(h.Operator) || !valid(h.Revision) || h.Operator != p.Operator || h.Revision != p.Revision || p.Compile == nil || policy.MinDiscovery < 1 || policy.MinValidation < 1 {
+		return nil, ErrInvalid
+	}
+	if _, ok := s.Sources()[h.Domain]; !ok {
+		return nil, ErrInvalid
+	}
+	check, err := p.Compile(slices.Clone(h.Parameters))
+	if err != nil {
+		return nil, err
+	}
+	if check == nil {
+		return nil, ErrInvalid
+	}
+	return check, nil
+}
+
+func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hypothesis, p Program, policy Policy) (*Belief, error) {
+	if a == nil {
+		return nil, ErrInvalid
+	}
+	check, err := compile(s, h, p, policy)
+	if err != nil {
+		return nil, err
+	}
+	h.Parameters = slices.Clone(h.Parameters)
+	b := &Belief{store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
+	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range s.Sources()[h.Domain].Keys() {
+		if err := b.test(ctx, graph, key); err != nil {
+			return nil, err
+		}
+	}
+	return b.seal(ctx)
+}
+
+func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var t trial
+	reads, err := g.Observe(func(v *dependency.View) error {
+		c := Case{key: key, view: v}
+		verdict, err := b.check(ctx, &c)
+		if err != nil {
+			return err
+		}
+		switch verdict {
+		case Supports, Contradicts, Outside, Unknown:
+		default:
+			return ErrInvalid
+		}
+		if c.missing {
+			verdict = Unknown
+		}
+		t.Verdict = verdict
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("case %q: %w", key, err)
+	}
+	if len(reads) == 0 {
+		return ErrInvalid
+	}
+	for _, r := range reads {
+		t.Sources = append(t.Sources, r.Source)
+	}
+	b.rec.Trials[key] = t
+	return nil
+}
+
+type Impact struct {
+	Before, After             State
+	Checked, Removed, Rebound []string
+	Reused                    int
+}
+
+// Advance follows a fixed proposition, including when its original support
+// is withdrawn. The old branch and every old witness remain reproducible.
+func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Impact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, Impact{}, err
+	}
+	d, err := b.snapshot.Diff(s)
+	if err != nil {
+		return nil, Impact{}, err
+	}
+	r := Impact{Before: b.result.State, After: b.result.State, Reused: len(b.rec.Trials)}
+	if s.ID() == b.rec.Snapshot {
+		return b, r, nil
+	}
+	next := *b
+	next.snapshot = s
+	next.rec.Snapshot = s.ID()
+	next.rec.Parent = b.id
+	next.rec.Trials = maps.Clone(b.rec.Trials)
+	domain := b.rec.Hypothesis.Domain
+	population := s.Sources()[domain]
+	dirty := map[string]bool{}
+	for _, change := range d.Changes {
+		pin := change.Before
+		if pin.Seq == 0 {
+			pin = change.After
+		}
+		old := b.rec.Trials[pin.Key]
+		if pin.Source != domain && !slices.Contains(old.Sources, pin.Source) {
+			continue
+		}
+		dirty[pin.Key] = dirty[pin.Key] || change.Before.PayloadHash != change.After.PayloadHash
+	}
+	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
+	if err != nil {
+		return nil, Impact{}, err
+	}
+	for _, k := range slices.Sorted(maps.Keys(dirty)) {
+		if _, found := population.Lookup(k); !found {
+			delete(next.rec.Trials, k)
+			r.Removed = append(r.Removed, k)
+		} else if dirty[k] {
+			if err := next.test(ctx, graph, k); err != nil {
+				return nil, Impact{}, err
+			}
+			r.Checked = append(r.Checked, k)
+		} else {
+			r.Rebound = append(r.Rebound, k)
+		}
+	}
+	updated, err := next.seal(ctx)
+	if err != nil {
+		return nil, Impact{}, err
+	}
+	r.Reused = len(next.rec.Trials) - len(r.Checked)
+	r.After = updated.result.State
+	return updated, r, nil
+}
