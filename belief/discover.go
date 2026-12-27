@@ -126,11 +126,18 @@ func (m Miner) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 	}
 	names := slices.Sorted(maps.Keys(s.Sources()))
 	type column struct{ source, field string }
-	totals := map[column]int{}
-	freq := map[Attribute]int{}
-	pairs := map[Implication]int{}
+	// For each antecedent, retain only the intersection of attributes seen
+	// on its rows. Once a candidate fails, later examples cannot revive it.
+	type candidates struct {
+		count  int
+		common map[Attribute]bool
+	}
+	byCondition := map[Attribute]*candidates{}
+	first := map[column]string{}
+	varied := map[column]bool{}
 	err := Explore(ctx, s, domain, func(c *Case) error {
-		var conditions, observations []Attribute
+		var conditions []Attribute
+		row := map[Attribute]bool{}
 		for _, source := range names {
 			attrs, err := m.attributes(c, source)
 			if err != nil {
@@ -138,20 +145,35 @@ func (m Miner) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 			}
 			for field, value := range attrs {
 				a := Attribute{source, field, value}
-				totals[column{source, field}]++
-				freq[a]++
-				observations = append(observations, a)
+				col := column{source, field}
+				if prev, seen := first[col]; !seen {
+					first[col] = value
+				} else if prev != value {
+					varied[col] = true
+				}
+				row[a] = true
 				if source == domain {
 					conditions = append(conditions, a)
 				}
 			}
 		}
 		for _, x := range conditions {
-			for _, y := range observations {
-				if x != y {
-					pairs[Implication{x, y}]++
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			group := byCondition[x]
+			if group == nil {
+				group = &candidates{common: maps.Clone(row)}
+				delete(group.common, x)
+				byCondition[x] = group
+			} else {
+				for y := range group.common {
+					if !row[y] {
+						delete(group.common, y)
+					}
 				}
 			}
+			group.count++
 		}
 		return nil
 	})
@@ -159,20 +181,25 @@ func (m Miner) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 		return nil, err
 	}
 	var out []Proposal
-	for r, n := range pairs {
+	for x, group := range byCondition {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		y := r.Then
-		if n < minSupport || n != freq[r.If] || freq[y] == totals[column{y.Source, y.Field}] {
+		if group.count < minSupport {
 			continue
 		}
-		data, err := json.Marshal(r)
-		if err != nil {
-			return nil, err
+		for y := range group.common {
+			if !varied[column{y.Source, y.Field}] {
+				continue
+			}
+			r := Implication{x, y}
+			data, err := json.Marshal(r)
+			if err != nil {
+				return nil, err
+			}
+			h := Hypothesis{Domain: domain, Operator: implication, Revision: m.Revision, Parameters: data}
+			out = append(out, Proposal{Hypothesis: h, Rule: r, Snapshot: s.ID(), Support: group.count})
 		}
-		h := Hypothesis{Domain: domain, Operator: implication, Revision: m.Revision, Parameters: data}
-		out = append(out, Proposal{Hypothesis: h, Rule: r, Snapshot: s.ID(), Support: n})
 	}
 	slices.SortFunc(out, func(a, b Proposal) int {
 		if a.Support != b.Support {
@@ -200,8 +227,9 @@ func (m Miner) Investigate(ctx context.Context, a evidence.Archive, s *evidence.
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Investigation, 0, min(limit, len(proposals)))
-	for _, proposal := range proposals[:cap(out)] {
+	proposals = proposals[:min(limit, len(proposals))]
+	out := make([]Investigation, 0, len(proposals))
+	for _, proposal := range proposals {
 		b, err := Verify(ctx, a, s, proposal.Hypothesis, m.Program(), policy)
 		if err != nil {
 			return nil, err

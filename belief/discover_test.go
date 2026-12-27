@@ -59,3 +59,23 @@ func TestDiscoverCannotPeekAtHoldout(t *testing.T) {
 		t.Fatal(err, impact)
 	}
 }
+
+func TestNoRevivalAfterDiscoveryMismatch(t *testing.T) {
+	ctx := context.Background()
+	f := fixture{memory{}, memory{}, memory{}}
+	for i, k := range keys(5, false) {
+		f.orders.set(k, "paid")
+		if i == 1 {
+			f.receipts.set(k, "no")
+		} else {
+			f.receipts.set(k, "yes")
+		}
+	}
+	m := Miner{"1", func(source string, data []byte) (map[string]string, error) {
+		return map[string]string{"value": string(data)}, nil
+	}}
+	candidates, err := m.Discover(ctx, f.snapshot(t, true), "orders", 2)
+	if err != nil || len(candidates) != 0 {
+		t.Fatal(err, candidates)
+	}
+}
