@@ -1,0 +1,109 @@
+{
+  "mode": "mixed",
+  "base": "bd192a05041537d53b8deb32723003a2a8f512a6",
+  "current": "04a7771c48196d6079ef3bc460f9fd1f0b29c977",
+  "environment": [
+    "go version go1.26.12 darwin/arm64",
+    "Darwin arm64",
+    "GOMAXPROCS=default GOMEMLIMIT=6GiB"
+  ],
+  "logical_keys": 10000000,
+  "rounds": [
+    {
+      "run": "base-1",
+      "peak_rss_bytes": 3600973824,
+      "min_free_kib": 820601960,
+      "resource_samples": 16,
+      "batches": 200,
+      "operations_per_batch": 20,
+      "stats": {
+        "ns/op": 33918613.0,
+        "ops/s": 589.6,
+        "overlap-p50-ms": 22.99,
+        "overlap-p95-ms": 32.04,
+        "overlap-p99-ms": 40.26,
+        "publish-p50-ms": 26.54,
+        "publish-p95-ms": 32.71,
+        "publish-p99-ms": 45.74,
+        "write-p50-ms": 6.247,
+        "write-p95-ms": 6.782,
+        "write-p99-ms": 7.416,
+        "B/op": 33861604.0,
+        "allocs/op": 710982.0
+      },
+      "reopened": 201
+    },
+    {
+      "run": "current-1",
+      "peak_rss_bytes": 194756608,
+      "min_free_kib": 821028056,
+      "resource_samples": 9,
+      "batches": 200,
+      "operations_per_batch": 20,
+      "stats": {
+        "ns/op": 10504012.0,
+        "ops/s": 1904.0,
+        "overlap-p50-ms": 0.8961,
+        "overlap-p95-ms": 1.626,
+        "overlap-p99-ms": 2.121,
+        "publish-p50-ms": 7.098,
+        "publish-p95-ms": 8.267,
+        "publish-p99-ms": 9.227,
+        "write-p50-ms": 3.707,
+        "write-p95-ms": 3.917,
+        "write-p99-ms": 5.003,
+        "B/op": 384104.0,
+        "allocs/op": 4917.0
+      },
+      "reopened": 201
+    },
+    {
+      "run": "current-2",
+      "peak_rss_bytes": 202375168,
+      "min_free_kib": 821026520,
+      "resource_samples": 9,
+      "batches": 200,
+      "operations_per_batch": 20,
+      "stats": {
+        "ns/op": 10455097.0,
+        "ops/s": 1913.0,
+        "overlap-p50-ms": 0.7588,
+        "overlap-p95-ms": 1.687,
+        "overlap-p99-ms": 1.998,
+        "publish-p50-ms": 7.107,
+        "publish-p95-ms": 8.183,
+        "publish-p99-ms": 8.929,
+        "write-p50-ms": 3.676,
+        "write-p95-ms": 3.913,
+        "write-p99-ms": 4.93,
+        "B/op": 383964.0,
+        "allocs/op": 4917.0
+      },
+      "reopened": 201
+    },
+    {
+      "run": "base-2",
+      "peak_rss_bytes": 3579052032,
+      "min_free_kib": 820600592,
+      "resource_samples": 16,
+      "batches": 200,
+      "operations_per_batch": 20,
+      "stats": {
+        "ns/op": 33765486.0,
+        "ops/s": 592.3,
+        "overlap-p50-ms": 22.9,
+        "overlap-p95-ms": 32.01,
+        "overlap-p99-ms": 39.62,
+        "publish-p50-ms": 26.49,
+        "publish-p95-ms": 33.02,
+        "publish-p99-ms": 42.9,
+        "write-p50-ms": 6.212,
+        "write-p95-ms": 6.686,
+        "write-p99-ms": 7.471,
+        "B/op": 33864464.0,
+        "allocs/op": 710985.0
+      },
+      "reopened": 201
+    }
+  ]
+}
