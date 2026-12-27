@@ -17,6 +17,7 @@ var ErrProjection = errors.New("storage: missing or incompatible term projection
 
 type ProbeStats struct {
 	MemoryRows, IndexBytes, BlocksRead, BlocksSkipped, ShadowBlocks, FallbackBlocks, RowsChecked int
+	AnchorBlocks, HiddenRows                                                                     int
 }
 
 type termTable struct {
@@ -29,7 +30,9 @@ type probe struct {
 	want  signature
 	stats ProbeStats
 	// Only possible hits survive each generation. Nil marks a memory shadow.
-	hits map[string][]byte
+	hits    map[string][]byte
+	memory  map[string][]byte
+	anchors map[string][]byte
 }
 
 // LookupTerms returns the exact intersection in physical key order. Signatures
@@ -69,12 +72,38 @@ func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...stri
 			p.hits[k] = v
 		}
 	}
+	if project.Anchor != nil && len(p.hits) > 0 {
+		p.anchors = map[string][]byte{}
+		for k := range p.hits {
+			p.anchors[project.Anchor([]byte(k))] = nil
+		}
+		for _, t := range tables {
+			if err := p.scan(ctx, t, revision); err != nil {
+				return nil, p.stats, err
+			}
+		}
+		for k := range p.anchors {
+			if v, exists := p.memory[k]; exists {
+				p.anchors[k] = v
+			}
+		}
+	}
 	var out []LogEntry
 	for _, k := range slices.Sorted(maps.Keys(p.hits)) {
 		if err := ctx.Err(); err != nil {
 			return nil, p.stats, err
 		}
 		v := p.hits[k]
+		if project.Visible != nil {
+			visible, err := project.Visible([]byte(k), v, p.anchors[project.Anchor([]byte(k))])
+			if err != nil {
+				return nil, p.stats, err
+			}
+			if !visible {
+				p.stats.HiddenRows++
+				continue
+			}
+		}
 		p.stats.RowsChecked++
 		remaining := maps.Clone(wanted)
 		if err := project.Terms([]byte(k), v, func(t string) { delete(remaining, t) }); err != nil {
@@ -95,15 +124,23 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]b
 	m.mu.RLock()
 	metas := m.sst.Metas()
 	mem := map[string][]byte{}
+	if m.opts.Projection.Anchor != nil {
+		p.memory = map[string][]byte{}
+	}
 	for _, sl := range []*SkipList{m.dirty, m.active} {
 		if sl == nil {
 			continue
 		}
-		for k, sig := range sl.terms {
+		for node := sl.head.Next[0]; node != nil; node = node.Next[0] {
+			k := string(node.Key)
+			sig := sl.terms[k]
+			if p.memory != nil {
+				p.memory[k] = node.Value
+			}
 			p.stats.MemoryRows++
 			var v []byte
 			if sig.covers(p.want) {
-				v, _ = sl.search([]byte(k))
+				v = node.Value
 			}
 			mem[k] = v
 		}
@@ -174,7 +211,10 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		}
 		return nil
 	}
-	f, _ := os.Open(t.path + termSuffix)
+	var f *os.File
+	if p.anchors == nil {
+		f, _ = os.Open(t.path + termSuffix)
+	}
 	if f != nil {
 		defer f.Close()
 	}
@@ -183,7 +223,11 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 	// A newer row with zero matching terms still invalidates an earlier hit.
 	// Force just the blocks whose key fences can hide those hits.
 	shadows := make([]bool, len(blocks))
-	for key := range p.hits {
+	keys := p.hits
+	if p.anchors != nil {
+		keys = p.anchors
+	}
+	for key := range keys {
 		i := sort.Search(len(blocks), func(i int) bool { return bytes.Compare(blocks[i].LastKey, []byte(key)) >= 0 })
 		if i < len(blocks) {
 			shadows[i] = true
@@ -194,11 +238,16 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if i%stripeBlocks == 0 {
+		if p.anchors == nil && i%stripeBlocks == 0 {
 			p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
 		}
 		mask := masks[i%stripeBlocks]
-		if mask == 0 {
+		if p.anchors != nil {
+			if !shadows[i] {
+				continue
+			}
+			p.stats.AnchorBlocks++
+		} else if mask == 0 {
 			if !shadows[i] {
 				p.stats.BlocksSkipped++
 				continue
@@ -209,7 +258,9 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		if start < 0 || end <= start {
 			return io.ErrUnexpectedEOF
 		}
-		p.stats.BlocksRead++
+		if p.anchors == nil {
+			p.stats.BlocksRead++
+		}
 		it.pos, it.dataEnd = start, end
 		it.r.Reset(io.NewSectionReader(t.file, start, end-start))
 		row := 0
@@ -228,6 +279,12 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 }
 
 func (p *probe) apply(it *sstableIterator, candidate bool) {
+	if p.anchors != nil {
+		if _, ok := p.anchors[string(it.Key())]; ok {
+			p.anchors[string(it.Key())] = it.Value()
+		}
+		return
+	}
 	if candidate && it.Value() != nil {
 		p.hits[string(it.Key())] = it.Value()
 	} else {

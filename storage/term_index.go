@@ -13,10 +13,16 @@ import (
 // whenever tokenization changes. A projection error keeps a row unprunable.
 type Projection struct {
 	Revision string
-	Terms    func(key, value []byte, emit func(string)) error
+	// Optional visibility join. Anchors resolve against the same pinned view
+	// as their candidates. An absent or tombstoned anchor is passed as nil.
+	Anchor  func(key []byte) string
+	Visible func(key, value, anchor []byte) (bool, error)
+	Terms   func(key, value []byte, emit func(string)) error
 }
 
-func (p Projection) enabled() bool { return p.Revision != "" && p.Terms != nil }
+func (p Projection) enabled() bool {
+	return p.Revision != "" && p.Terms != nil && (p.Anchor == nil) == (p.Visible == nil)
+}
 
 // The same 128 bits are row-major in memory and column-major on disk.
 // A positive is only a candidate. Never use a signature as proof of equality.

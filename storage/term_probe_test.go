@@ -12,7 +12,7 @@ import (
 )
 
 func wordIndex() Projection {
-	return Projection{"words/1", func(_, v []byte, emit func(string)) error {
+	return Projection{Revision: "words/1", Terms: func(_, v []byte, emit func(string)) error {
 		for word := range strings.FieldsSeq(string(v)) {
 			emit(word)
 		}
@@ -167,4 +167,45 @@ func TestTermProjectionError(t *testing.T) {
 	if rows, _, err := db.LookupTerms(context.Background(), p.Revision, "x"); err != nil || len(rows) != 0 {
 		t.Fatal(err, rows)
 	}
+}
+
+func TestProbePinnedAnchors(t *testing.T) {
+	p := wordIndex()
+	p.Anchor = func([]byte) string { return "head" }
+	p.Visible = func(k, v, head []byte) (bool, error) { return string(k) == string(head), nil }
+	db := NewEngine(Options{Dir: t.TempDir(), MaxCompactionSize: 2, Projection: p})
+	defer db.Close()
+	put := func(k, v string) {
+		if err := db.Put([]byte(k), []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("v1", "match")
+	put("head", "v1")
+	db.Flush()
+	check := func(key string) {
+		t.Helper()
+		rows, _, err := db.LookupTerms(context.Background(), p.Revision, "match")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "" && len(rows) == 0 {
+			return
+		}
+		if len(rows) != 1 || string(rows[0].Key) != key {
+			t.Fatal(key, rows)
+		}
+	}
+	put("v2", "match")
+	check("v1")
+	put("head", "v2")
+	check("v2")
+	db.Flush()
+	check("v2")
+	db.CompactSSTable(0)
+	check("v2")
+	if err := db.Delete([]byte("head")); err != nil {
+		t.Fatal(err)
+	}
+	check("")
 }
