@@ -329,11 +329,21 @@ const maxScanResults = 10000
 // limit 为本次最多返回的条目数，<=0 取默认上限 maxScanResults。它必须一路传到扫描里：
 // 按游标分批取数时，limit 必须下传；否则每次都物化到默认上限，造成多余扫描。
 func (k *KVServer) Scan(start, end []byte, pred predicate.Predicate, limit int) []proto.ScanEntry {
+	out, err := k.ScanChecked(start, end, pred, limit)
+	if err != nil {
+		slog.Error("scan failed", "error", err)
+	}
+	return out
+}
+
+// ScanChecked 仅在所有已消费行读取成功后返回结果。协议层不能把故障
+// 之前读到的前缀当成完整的一页。
+func (k *KVServer) ScanChecked(start, end []byte, pred predicate.Predicate, limit int) ([]proto.ScanEntry, error) {
 	if limit <= 0 || limit > maxScanResults {
 		limit = maxScanResults
 	}
 	out := make([]proto.ScanEntry, 0)
-	k.storage.ScanRange(start, end, func(key, value []byte) bool {
+	err := k.storage.ScanRangeChecked(start, end, func(key, value []byte) bool {
 		// 时态内核内部键（版本键 "key:vSEQ"、当前指针键 "key:current"）对业务 SCAN
 		// 不可见——SCAN 面向"一个逻辑键一行"的既有契约，这两类键是 PUT_VERSIONED
 		// 私有的记账结构，泄漏出去会让调用方看到同一条逻辑记录裂成多条不相关的
@@ -364,7 +374,10 @@ func (k *KVServer) Scan(start, end []byte, pred predicate.Predicate, limit int) 
 		}
 		return true
 	})
-	return out
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ScanRaw 按 [start,end] 闭区间原样扫描底层存储，不做 Scan 那样的内部键过滤——
@@ -373,15 +386,17 @@ func (k *KVServer) Scan(start, end []byte, pred predicate.Predicate, limit int) 
 // （过滤内部键，见其注释）刻意区分，不合并成一个带开关的方法：调用方是谁、
 // 该不该看见内部键，在类型签名上就该是两个不同的方法，不是一个隐藏参数。
 func (k *KVServer) ScanRaw(start, end []byte) []proto.ScanEntry {
-	out := make([]proto.ScanEntry, 0)
-	k.storage.ScanRange(start, end, func(key, value []byte) bool {
-		out = append(out, proto.ScanEntry{
-			Key:   bytes.Clone(key),
-			Value: bytes.Clone(value),
-		})
-		return true
-	})
+	out, err := collectRaw(k, start, end)
+	if err != nil {
+		slog.Error("raw scan failed", "error", err)
+	}
 	return out
+}
+
+// ScanRawEach 在同一个存储视图上扫描，回调中借用的字节不能被修改或保留。
+// 若返回错误，调用者必须丢弃已经收到的前缀。
+func (k *KVServer) ScanRawEach(start, end []byte, visit func([]byte, []byte) bool) error {
+	return k.storage.ScanRangeChecked(start, end, visit)
 }
 
 /* Put 直接写入存储（仅用于测试，生产环境应通过 Raft 写入）

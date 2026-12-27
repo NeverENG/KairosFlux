@@ -40,6 +40,12 @@ import (
 // startRouterV2TestServer 起真实服务端，以相同的 Filter 校验 v1/v2 写入。
 func startRouterV2TestServer(t *testing.T, windowN uint32) string {
 	t.Helper()
+	addr, _ := startRouterWithStore(t, windowN)
+	return addr
+}
+
+func startRouterWithStore(t *testing.T, windowN uint32) (string, *KVServer) {
+	t.Helper()
 
 	dir := t.TempDir()
 	oldWAL, oldSST, oldMode := config.G.WALPath, config.G.SSTablePath, config.G.Mode
@@ -79,7 +85,7 @@ func startRouterV2TestServer(t *testing.T, windowN uint32) string {
 	t.Cleanup(func() { srv.Stop(); kv.Close() })
 
 	waitRouterV2ServerReady(t, addr)
-	return addr
+	return addr, kv
 }
 
 func waitRouterV2ServerReady(t *testing.T, addr string) {

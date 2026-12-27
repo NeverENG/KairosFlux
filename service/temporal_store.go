@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"sort"
@@ -23,6 +24,27 @@ import (
 type TemporalRawStore interface {
 	KVStore
 	ScanRaw(start, end []byte) []proto.ScanEntry
+}
+
+// 优先使用可报告错误的流式快照。旧适配器只有物化的 ScanRaw 接口。
+type rawScanner interface {
+	ScanRawEach(start, end []byte, visit func([]byte, []byte) bool) error
+}
+
+func collectRaw(store TemporalRawStore, start, end []byte) ([]proto.ScanEntry, error) {
+	scanner, ok := store.(rawScanner)
+	if !ok {
+		return store.ScanRaw(start, end), nil
+	}
+	out := make([]proto.ScanEntry, 0)
+	err := scanner.ScanRawEach(start, end, func(k, v []byte) bool {
+		out = append(out, proto.ScanEntry{Key: bytes.Clone(k), Value: bytes.Clone(v)})
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // TemporalStore 是版本化写入/as-of 读取/指纹重放对账的业务实现（时态内核
@@ -199,7 +221,10 @@ func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, 
 func (s *TemporalStore) ListVersions(logical string) ([]temporal.Version, error) {
 	lower := []byte(temporal.VersionStorageKeyLowerBound(logical))
 	upper := []byte(temporal.VersionStorageKeyUpperBound(logical))
-	raw := s.store.ScanRaw(lower, upper)
+	raw, err := collectRaw(s.store, lower, upper)
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]temporal.Version, 0, len(raw))
 	for _, e := range raw {
@@ -268,71 +293,77 @@ type ReplayResult struct {
 // 第 3 项）。这条路径不与 :current 对账（见 ReplayResult.Bounded 的文档），
 // Mismatches 恒为空、Bounded=true。
 //
-// 前缀内逻辑键的发现方式：扫描 [prefix, prefix+0xFF] 找 :current 指针键（不
-// 是版本键——每个逻辑键只有一个 :current，版本键数量随写入次数增长，用
-// :current 枚举逻辑键避免同一逻辑键被数出多次）。这是 ScanRaw（不过滤内部
-// 键）存在的原因：Scan（业务 SCAN，过滤内部键）看不到这些键。
-//
-// 时间二级索引：故意不做（M2 任务书明确"先用版本键前缀扫描+benchmark 实测，
-// 扫描慢于阈值再立项索引"）——asOfNanos 只改变"用哪个版本参与指纹"这一步的
-// 选择逻辑，扫描路径（对每个候选逻辑键的全部版本发起一次 ScanRaw）与无上界
-// 路径完全相同，性能特征不因加了这个参数而变化，见 service/temporal_soak_bench_test.go
-// 的实测数字。
+// 一次前缀扫描同时读取指针和版本，避免并发修订让两次读取落在不同视图。
+// 逻辑键可以互为前缀，不能按物理行相邻性分组。
 func (s *TemporalStore) ReplayFingerprint(prefix string, asOfNanos int64) (ReplayResult, error) {
 	bounded := asOfNanos > 0
-
-	upper := append([]byte(prefix), 0xFF)
-	raw := s.store.ScanRaw([]byte(prefix), upper)
-
-	logicalKeys := make([]string, 0)
-	for _, e := range raw {
-		key := string(e.Key)
-		if !temporal.IsCurrentStorageKey(key) {
-			continue
-		}
-		logicalKeys = append(logicalKeys, key[:len(key)-len(":current")])
+	type state struct {
+		current         temporal.CurrentValue
+		anchored, found bool
+		seq             uint64
+		payload         []byte
 	}
-	sort.Strings(logicalKeys)
-
-	var entries []temporal.Entry
-	var mismatches []string
-	for _, logical := range logicalKeys {
-		versions, err := s.ListVersions(logical)
-		if err != nil {
-			return ReplayResult{}, err
+	states := make(map[string]*state)
+	lookup := func(key string) *state {
+		st := states[key]
+		if st == nil {
+			st = &state{}
+			states[key] = st
 		}
-
-		if bounded {
-			v, ok := temporal.AsOf(versions, asOfNanos)
-			if !ok {
-				continue // 该逻辑键在 asOfNanos 之前还不存在，不参与本次重放
+		return st
+	}
+	visit := func(k, v []byte) bool {
+		key := string(k)
+		if temporal.IsCurrentStorageKey(key) {
+			st := lookup(key[:len(key)-len(":current")])
+			st.anchored = true
+			if !bounded {
+				st.current, _ = temporal.DecodeCheckedCurrent(v)
 			}
-			entries = append(entries, temporal.Entry{LogicalKey: logical, Seq: v.Seq, Payload: v.Payload})
-			continue
+			return true
 		}
-
-		latest, ok := temporal.Latest(versions)
+		logical, seq, ok := temporal.ParseVersionStorageKey(key)
 		if !ok {
-			mismatches = append(mismatches, logical) // :current 存在但重放不出任何版本：孤儿指针
-			continue
+			return true
 		}
-		entries = append(entries, temporal.Entry{LogicalKey: logical, Seq: latest.Seq, Payload: latest.Payload})
-
-		cur, err := s.currentPointer(logical)
-		if err != nil && !errors.Is(err, ErrInvalidCurrent) {
+		rec, ok := temporal.DecodeVersionRecord(v)
+		if !ok || bounded && rec.WriteNanos > asOfNanos {
+			return true
+		}
+		st := lookup(logical)
+		if !st.found || seq > st.seq {
+			st.seq, st.found = seq, true
+			st.payload = append(st.payload[:0], rec.Payload...)
+		}
+		return true
+	}
+	lower, upper := []byte(prefix), append([]byte(prefix), 0xff)
+	if scanner, ok := s.store.(rawScanner); ok {
+		if err := scanner.ScanRawEach(lower, upper, visit); err != nil {
 			return ReplayResult{}, err
 		}
-		if cur.Seq == 0 || cur.Seq != latest.Seq || cur.PayloadHash != latest.PayloadHash() {
-			mismatches = append(mismatches, logical)
+	} else {
+		for _, row := range s.store.ScanRaw(lower, upper) {
+			visit(row.Key, row.Value)
 		}
 	}
-
-	return ReplayResult{
-		KeyCount:    uint32(len(logicalKeys)),
-		Mismatches:  mismatches,
-		Fingerprint: temporal.Fingerprint(entries),
-		Bounded:     bounded,
-	}, nil
+	result := ReplayResult{Bounded: bounded}
+	entries := make([]temporal.Entry, 0, len(states))
+	for logical, st := range states {
+		if !st.anchored {
+			continue
+		}
+		result.KeyCount++
+		if st.found {
+			entries = append(entries, temporal.Entry{LogicalKey: logical, Seq: st.seq, Payload: st.payload})
+		}
+		if !bounded && (!st.found || st.current.Seq == 0 || st.current.Seq != st.seq || st.current.PayloadHash != temporal.HashPayload(st.payload)) {
+			result.Mismatches = append(result.Mismatches, logical)
+		}
+	}
+	sort.Strings(result.Mismatches)
+	result.Fingerprint = temporal.Fingerprint(entries)
+	return result, nil
 }
 
 // WriteEnvelope 是 LIST_WRITES 一条命中记录的完整视图：在 temporal.Version
@@ -376,18 +407,13 @@ type ListWritesResult struct {
 // 用它们做"无界"哨兵不会与真实数据混淆（同 envelopeMarkerBit 的判据依据，
 // 见 internal/temporal 包文档）。sourceFilter==""表示不按来源过滤。
 //
-// 时间二级索引：同 ReplayFingerprint，故意不做——但两者的扫描成本模型不同，
-// 不能混为一谈：本函数只对 [prefix, prefix+0xFF] 发起一次 ScanRaw，扫描成本
-// 是 O(该前缀下的版本总数)，时间/来源过滤是扫描之后的内存筛选，不改变这一次
-// range scan 本身的成本；而 ReplayFingerprint 是先枚举 :current 指针键、再对
-// 每个候选逻辑键各发起一次独立的 ScanRaw（O(逻辑键数)次扫描），是完全不同的
-// 成本模型——这正是 soak 测试（service/temporal_soak_bench_test.go）量出
-// ListWrites 显著快于 ReplayFingerprint（14.35 us/key vs 51.23 us/key，
-// 10万键×10版本）的原因，"是否要上时间二级索引"这个决策应该主要看
-// ReplayFingerprint 那个数字，不是这里。
+// 与 ReplayFingerprint 同样扫描一次前缀。这里需要保留命中写入的完整内容。
 func (s *TemporalStore) ListWrites(prefix string, tFromNanos, tToNanos int64, sourceFilter string) (ListWritesResult, error) {
 	upper := append([]byte(prefix), 0xFF)
-	raw := s.store.ScanRaw([]byte(prefix), upper)
+	raw, err := collectRaw(s.store, []byte(prefix), upper)
+	if err != nil {
+		return ListWritesResult{}, err
+	}
 
 	var entries []WriteEnvelope
 	bySource := make(map[string]uint32)
@@ -481,7 +507,10 @@ type ListWritesCursor struct {
 // 可对比：那同样不冻结并发写入）。
 func (s *TemporalStore) ListWritesPage(prefix string, tFromNanos, tToNanos int64, sourceFilter string, after *ListWritesCursor, limit uint32) (ListWritesResult, bool, error) {
 	upper := append([]byte(prefix), 0xFF)
-	raw := s.store.ScanRaw([]byte(prefix), upper)
+	raw, err := collectRaw(s.store, []byte(prefix), upper)
+	if err != nil {
+		return ListWritesResult{}, false, err
+	}
 
 	var entries []WriteEnvelope
 	bySource := make(map[string]uint32)

@@ -22,6 +22,16 @@ type KVStore interface {
 	Scan(start, end []byte, pred predicate.Predicate, limit int) []proto.ScanEntry
 }
 
+// 老的 KVStore 适配器仍可接入。原生存储支持将扫描错误返回给调用方。
+func scanStore(store KVStore, req proto.ScanRequest) ([]proto.ScanEntry, error) {
+	if checked, ok := store.(interface {
+		ScanChecked(start, end []byte, pred predicate.Predicate, limit int) ([]proto.ScanEntry, error)
+	}); ok {
+		return checked.ScanChecked(req.Start, req.End, req.Pred, 0)
+	}
+	return store.Scan(req.Start, req.End, req.Pred, 0), nil
+}
+
 // Router 基础路由处理器
 type Router struct {
 	kv    *KVServer // 具体实例，供 FSM 等；测试注入 store 时可为 nil
@@ -344,7 +354,11 @@ func (r *Router) handleScan(data []byte, request kairnet.Request) {
 
 	// SCAN 暂不做分片路由：范围查询跨分片需 scatter-gather，属后续工作，当前只扫本地。
 	metrics.Scans.Add(1)
-	entries := r.store.Scan(req.Start, req.End, req.Pred, 0)
+	entries, err := scanStore(r.store, req)
+	if err != nil {
+		sendErr(request)
+		return
+	}
 	request.Conn().SendBuffMsg(proto.MsgRespOK, proto.EncodeScanResponse(proto.StatusOK, entries))
 }
 

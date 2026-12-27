@@ -440,7 +440,11 @@ func (r *RouterV2) handleScan(req kairnet.RequestV2) {
 		return
 	}
 	metrics.Scans.Add(1)
-	entries := r.store.Scan(sreq.Start, sreq.End, sreq.Pred, 0)
+	entries, err := scanStore(r.store, sreq)
+	if err != nil {
+		r.sendErr(req.Conn(), req.Type(), req.CorrID(), codec.ErrCodeNone, "error")
+		return
+	}
 	// EncodeScanResponse 编码的是 v1 格式（含 status 前缀）；v2 只需要
 	// status 之后的 count+entries 部分，opcode=OK 已经表达了"成功"。
 	full := proto.EncodeScanResponse(proto.StatusOK, entries)
