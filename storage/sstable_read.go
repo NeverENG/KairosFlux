@@ -17,34 +17,7 @@ func (bi *blockIndex) blockExtent(i int) (int64, int64) {
 	return start, bi.dataEnd
 }
 
-func (ss *SSTable) openFile(path string) *os.File {
-	ss.fdMu.RLock()
-	e, ok := ss.fdCache[path]
-	if ok && !e.removed {
-		ss.fdMu.RUnlock()
-		return e.f
-	}
-	ss.fdMu.RUnlock()
-
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	ss.fdMu.Lock()
-	defer ss.fdMu.Unlock()
-	if e, ok := ss.fdCache[path]; ok { // 双检：并发者可能已填入
-		if e.removed {
-			f.Close() // 打开期间文件被删：丢弃新句柄，行为同 ENOENT
-			return nil
-		}
-		f.Close()
-		return e.f
-	}
-	ss.fdCache[path] = &fdEntry{f: f}
-	return f
-}
-
-// openRef 取该路径的常驻句柄并增加一个引用（扫描/归并迭代器持有）。返回错误表示
+// openRef 取该路径的常驻句柄并增加一个引用（点读、扫描与归并共用）。返回错误表示
 // 打开失败（含文件已删除的情形）。调用方必须保证每个成功返回都对应一次 closeRef，
 // 错误路径同样——句柄生命周期下沉到 fdCache 的引用计数，正是 #52 的修复点。
 func (ss *SSTable) openRef(path string) (*os.File, error) {
@@ -127,12 +100,7 @@ func (ss *SSTable) ReadAllFromSSTable(filepath string) ([]*LogEntry, error) {
 		return nil, err
 	}
 
-	// 解析不下去时就地停止，返回已解出的条目，而不是让整个读取失败。
-	//
-	// 这与 WAL.Replay 对撕裂尾写的处理一致，理由也相同：数据区总是先于尾部写出，故无法
-	// 解析的字节只可能出现在有效数据之后。此前这里 return nil, err，而唯一的调用方
-	// readFromSSTableFull 丢弃该错误后遍历 nil 切片——尾部一旦残缺，整个文件的 key 全部
-	// 读成「不存在」，且不报错。
+	// 兼容旧的全量读取行为，返回可解码的前缀。权威点查另走 readPoint。
 	entries := make([]*LogEntry, 0)
 	for {
 		if dataEnd > 0 {
@@ -177,16 +145,30 @@ func (ss *SSTable) readDataEndOffset(f *os.File) int64 {
 	return sstableDataEnd(f)
 }
 
+// ReadFromSSTable 保留单文件兼容接口，false 也可能表示读取失败。
+// 跨文件选择最新值时必须通过 readPoint 区分缺失与故障。
 func (ss *SSTable) ReadFromSSTable(filepath string, key []byte) ([]byte, bool) {
-	// 布隆过滤器快速否决：明确不存在则直接返回，省去磁盘读
+	v, found, _ := ss.readPoint(filepath, key, 0)
+	return v, found
+}
+
+func (ss *SSTable) readPoint(filepath string, key []byte, expectedSize int64) ([]byte, bool, error) {
 	if bloom := ss.getBloom(filepath); bloom != nil && !bloom.MayContain(key) {
-		return nil, false
+		return nil, false, nil
 	}
 	if idx := ss.getBlockIndex(filepath); idx != nil {
 		return ss.searchBlock(filepath, key, idx)
 	}
-	// 老格式 fallback
-	return ss.readFromSSTableFull(filepath, key)
+	// 无索引的老表也必须区分完整记录和损坏的尾部。
+	data, err := os.ReadFile(filepath)
+	if err != nil {
+		return nil, false, err
+	}
+	// 恰好截在记录边界时，单靠解码无法发现文件变短。
+	if int64(len(data)) < expectedSize {
+		return nil, false, io.ErrUnexpectedEOF
+	}
+	return searchData(data, key)
 }
 
 // writeBloomSection 在块索引之后写入分区布隆过滤器及 trailer，返回构建的
@@ -321,7 +303,7 @@ func (ss *SSTable) loadBlockIndexFromFile(filepath string) *blockIndex {
 
 // searchBlock 二分块索引定位目标块，单次 ReadAt 读入整块后在内存中扫描。
 // 每次点查恒定一次 read syscall，与块内条目数无关。
-func (ss *SSTable) searchBlock(filepath string, key []byte, bi *blockIndex) ([]byte, bool) {
+func (ss *SSTable) searchBlock(filepath string, key []byte, bi *blockIndex) ([]byte, bool, error) {
 	idx := bi.entries
 	lo, hi := 0, len(idx)-1
 	for lo < hi {
@@ -333,76 +315,61 @@ func (ss *SSTable) searchBlock(filepath string, key []byte, bi *blockIndex) ([]b
 		}
 	}
 	if lo >= len(idx) {
-		return nil, false
+		return nil, false, io.ErrUnexpectedEOF
 	}
 
 	start, end := bi.blockExtent(lo)
-	if end <= start {
-		return nil, false
+	if start < 0 || end <= start || end > bi.dataEnd {
+		return nil, false, io.ErrUnexpectedEOF
 	}
 
 	// 命中缓存的块由多个读者共享，故下方扫描只读、且命中时对 value 另行拷贝。
 	buf, cached := ss.blocks.get(filepath, start)
 	if !cached {
-		f := ss.openFile(filepath)
-		if f == nil {
-			return nil, false
+		f, err := ss.openRef(filepath)
+		if err != nil {
+			return nil, false, err
 		}
+		defer ss.closeRef(filepath)
 		buf = make([]byte, end-start)
 		// ReadAt 不使用文件内偏移，故共享句柄可被并发读者安全复用。
 		if _, err := f.ReadAt(buf, start); err != nil {
-			return nil, false
+			return nil, false, err
 		}
 		ss.blocks.put(filepath, start, buf)
 	}
 
-	for off := 0; off+4 <= len(buf); {
-		kLen := int(binary.BigEndian.Uint32(buf[off:]))
-		off += 4
-		if kLen < 0 || off+kLen+4 > len(buf) {
-			break
-		}
-		k := buf[off : off+kLen]
-		off += kLen
-		vLen := binary.BigEndian.Uint32(buf[off:])
-		off += 4
+	return searchData(buf, key)
+}
 
-		tomb := vLen == tombstoneValLen
+func searchData(buf, key []byte) ([]byte, bool, error) {
+	for len(buf) > 0 {
+		if len(buf) < 4 {
+			return nil, false, io.ErrUnexpectedEOF
+		}
+		n := binary.BigEndian.Uint32(buf)
+		buf = buf[4:]
+		if uint64(n)+4 > uint64(len(buf)) {
+			return nil, false, io.ErrUnexpectedEOF
+		}
+		k := buf[:n]
+		size := binary.BigEndian.Uint32(buf[n:])
+		buf = buf[int(n)+4:]
 		var v []byte
-		if !tomb { // 墓碑无 value 字节
-			if off+int(vLen) > len(buf) {
-				break
+		if size != tombstoneValLen {
+			if uint64(size) > uint64(len(buf)) {
+				return nil, false, io.ErrUnexpectedEOF
 			}
-			v = buf[off : off+int(vLen)]
-			off += int(vLen)
+			v, buf = buf[:size], buf[size:]
 		}
-
 		cmp := bytes.Compare(k, key)
 		if cmp == 0 {
-			if tomb { // 命中墓碑：found 但已删除
-				return nil, true
-			}
-			// 必须拷贝：v 是整块 buf 的子切片，直接返回会让整块常驻内存。
-			// 用 make+copy 而非 append([]byte(nil), ...)：后者在 v 为空时返回 nil，
-			// 会把「空 value」误变成「墓碑」（约定 nil=墓碑）。
-			out := make([]byte, len(v))
-			copy(out, v)
-			return out, true
+			// 脱离块缓存，保留空值与墓碑的区别。
+			return bytes.Clone(v), true, nil
 		}
 		if cmp > 0 {
 			break
 		}
 	}
-	return nil, false
-}
-
-// readFromSSTableFull 老格式文件全量读取（兼容）
-func (ss *SSTable) readFromSSTableFull(filepath string, key []byte) ([]byte, bool) {
-	entries, _ := ss.ReadAllFromSSTable(filepath)
-	for _, entry := range entries {
-		if bytes.Equal(entry.Key, key) {
-			return entry.Value, true
-		}
-	}
-	return nil, false
+	return nil, false, nil
 }

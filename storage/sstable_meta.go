@@ -17,7 +17,7 @@ func (ss *SSTable) publishMetas() {
 	ss.snapshot.Store(&snap)
 }
 
-// openFile 取该路径的常驻只读句柄，未缓存则打开并缓存。返回 nil 表示打开失败。
+// LoadSSTableMetaList 从磁盘恢复元数据。
 func (ss *SSTable) LoadSSTableMetaList() {
 	dir := ss.dir
 

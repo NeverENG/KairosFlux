@@ -51,8 +51,8 @@ func TestRecency_RandomizedOverwritesSurviveRestart(t *testing.T) {
 
 	stale := 0
 	for k, want := range ref {
-		v, ok := mt2.getFromSSTables([]byte(k))
-		if !ok {
+		v, readErr := mt2.getFromSSTables([]byte(k))
+		if readErr != nil {
 			t.Fatalf("post-restart key %s lost", k)
 		}
 		if string(v) != want {

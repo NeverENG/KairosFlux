@@ -137,14 +137,7 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 		}
 	}
 
-	if val, found := m.getFromSSTables(key); found {
-		if val == nil { // SSTable 中的墓碑
-			return nil, ErrKeyNotFound
-		}
-		return val, nil
-	}
-
-	return nil, ErrKeyNotFound
+	return m.getFromSSTables(key)
 }
 
 // ScanRange 在 [start,end] 闭区间升序遍历最新可见键值，跳过墓碑，对每条命中调用 fn；
@@ -427,8 +420,23 @@ func (m *Engine) FlushWorker() {
 	}
 }
 
-// collectAllEntry 收集跳表中的所有 entry（从第 0 层按序遍历）
-func (m *Engine) getFromSSTables(key []byte) ([]byte, bool) {
+func (m *Engine) getFromSSTables(key []byte) ([]byte, error) {
+	view := m.sst.snapshot.Load()
+	if view == nil {
+		return nil, ErrKeyNotFound
+	}
+	v, err := m.sst.lookupNewest(*view, key)
+	if err == nil || err == ErrKeyNotFound || view == m.sst.snapshot.Load() {
+		return v, err
+	}
+	// 合并可能在读者打开文件前已切换视图并回收旧表。仅在故障且视图
+	// 发生变化时固定当前视图重试一次，避免把正常回收误报成读故障。
+	m.sst.mu.RLock()
+	defer m.sst.mu.RUnlock()
+	return m.sst.lookupNewest(m.sst.Metas(), key)
+}
+
+func (ss *SSTable) lookupNewest(metas []*SSTableMeta, key []byte) ([]byte, error) {
 	// 新→旧遍历：metas 按落盘先后追加（最旧在前），故逆序取首个命中即为最新版本，
 	// 避免旧 SSTable 的陈旧值盖过新 SSTable 中对同一 key 的覆盖写。
 	//
@@ -440,7 +448,6 @@ func (m *Engine) getFromSSTables(key []byte) ([]byte, bool) {
 	// 若改为 overlap-aware / 部分选择 compaction，该不变量会被打破（新写可滞留浅层、旧值
 	// 经深层 compaction 获得更大 ts 而倒挂），必须改用 per-key 序号等显式 recency，否则会无声重新
 	// 引入「重启后读到陈旧值」。
-	metas := m.sst.Metas()
 	for i := len(metas) - 1; i >= 0; i-- {
 		meta := metas[i]
 		// 用 [MinKey, MaxKey] 快速排除不可能命中的文件。MinKey 取自文件头部，恒可信；
@@ -453,12 +460,18 @@ func (m *Engine) getFromSSTables(key []byte) ([]byte, bool) {
 			continue
 		}
 
-		// 在文件中查找
-		if value, found := m.sst.ReadFromSSTable(meta.Filepath, key); found {
-			return value, true
+		value, found, err := ss.readPoint(meta.Filepath, key, meta.Size)
+		if err != nil {
+			return nil, fmt.Errorf("read SSTable %s: %w", meta.Filepath, err)
+		}
+		if found {
+			if value == nil {
+				break
+			}
+			return value, nil
 		}
 	}
-	return nil, false
+	return nil, ErrKeyNotFound
 }
 
 // FlushToSSTable 将 entries 写入临时跳表并立即 Flush 到 SSTable

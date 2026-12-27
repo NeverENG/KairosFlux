@@ -299,7 +299,7 @@ func (k *KVServer) Get(key []byte) ([]byte, error) {
 func (k *KVServer) getViaCurrentPointer(key []byte) ([]byte, error) {
 	curRaw, err := k.storage.Get([]byte(temporal.CurrentStorageKey(string(key))))
 	if err != nil {
-		return nil, storage.ErrKeyNotFound
+		return nil, err
 	}
 	cur, ok := temporal.DecodeCurrentValue(curRaw)
 	if !ok {
@@ -307,7 +307,7 @@ func (k *KVServer) getViaCurrentPointer(key []byte) ([]byte, error) {
 	}
 	verRaw, err := k.storage.Get([]byte(temporal.VersionStorageKey(string(key), cur.Seq)))
 	if err != nil {
-		return nil, storage.ErrKeyNotFound
+		return nil, err
 	}
 	// DecodeVersionRecord（不是 DecodeVersionValue）：这个版本键可能是 M0
 	// 旧格式，也可能是 M2 起带操作元数据信封的新格式（见 internal/temporal

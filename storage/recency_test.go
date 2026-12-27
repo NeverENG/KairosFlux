@@ -34,8 +34,8 @@ func TestRecency_OverwriteAcrossCompactionSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if v, ok := mt.getFromSSTables([]byte("x")); !ok || string(v) != "B" {
-		t.Fatalf("pre-restart GET x = %q (found=%v), want B", v, ok)
+	if v, readErr := mt.getFromSSTables([]byte("x")); readErr != nil || string(v) != "B" {
+		t.Fatalf("pre-restart GET x = %q (err=%v), want B", v, readErr)
 	}
 
 	// 模拟重启：全新 SSTable 从磁盘恢复。
@@ -44,8 +44,8 @@ func TestRecency_OverwriteAcrossCompactionSurvivesRestart(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	mt2 := newBareMemTable(sst2, opts)
 
-	v, ok := mt2.getFromSSTables([]byte("x"))
-	if !ok {
+	v, readErr := mt2.getFromSSTables([]byte("x"))
+	if readErr != nil {
 		t.Fatalf("post-restart GET x not found")
 	}
 	if string(v) != "B" {

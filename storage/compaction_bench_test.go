@@ -75,8 +75,8 @@ func TestCompactionBench(t *testing.T) {
 	// 正确性守卫：抽样验证 compaction 后数据无丢失、值正确。
 	for _, idx := range []int{0, 1, 137, chunkSize, flushes * chunkSize / 2, flushes*chunkSize - 1} {
 		k := []byte(fmt.Sprintf("key%08d", idx))
-		v, found := mt.getFromSSTables(k)
-		if !found {
+		v, readErr := mt.getFromSSTables(k)
+		if readErr != nil {
 			t.Fatalf("correctness: key %s lost after compaction", k)
 		}
 		if len(v) != valueSize {
