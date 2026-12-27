@@ -204,24 +204,22 @@ func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, 
 
 	// 崩溃安全顺序（temporal 包文档）：先落版本键，再落 :current 指针——
 	// 指针永远指向已落盘的版本；反过来则可能出现指针指向尚未落盘的版本。
-	versionKey := temporal.VersionStorageKey(logical, seq)
-	if err := s.store.Write(Command{
-		Type:  CommandPut,
-		Key:   []byte(versionKey),
-		Value: temporal.EncodeVersionRecord(v),
-	}); err != nil {
-		return err
-	}
+	version := Command{Type: CommandPut, Key: []byte(temporal.VersionStorageKey(logical, seq)), Value: temporal.EncodeVersionRecord(v)}
+	head := Command{Type: CommandPut, Key: []byte(temporal.CurrentStorageKey(logical)), Value: temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: v.PersistedHash})}
 
-	currentKey := temporal.CurrentStorageKey(logical)
-	// 指针绑定已编码进版本记录的同一份摘要，避免在两次写入之间再读一遍调用方的负载。
-	currentVal := temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: v.PersistedHash})
-	if err := s.store.Write(Command{
-		Type:  CommandPut,
-		Key:   []byte(currentKey),
-		Value: currentVal,
-	}); err != nil {
-		return err
+	// Only the native standalone writer owns the WAL and checkpoint barrier.
+	// Keep adapters (including wrappers around KVServer) and Raft unchanged.
+	if kv, ok := s.store.(*KVServer); ok && kv.raft == nil {
+		if err := kv.writeVersionPair(version, head); err != nil {
+			return err
+		}
+	} else {
+		if err := s.store.Write(version); err != nil {
+			return err
+		}
+		if err := s.store.Write(head); err != nil {
+			return err
+		}
 	}
 
 	s.seqCache.Store(logical, seq)

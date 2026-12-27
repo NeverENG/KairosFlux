@@ -141,7 +141,27 @@ func (k *KVServer) writeStandalone(cmd Command) error {
 	if err != nil {
 		return err
 	}
-	k.maybeCheckpoint()
+	k.maybeCheckpoint(1)
+	return nil
+}
+
+// writeVersionPair keeps checkpoint exclusion through both publications.
+// A close after sync can leave the pair for replay; a torn unacknowledged
+// tail may contain an orphan version, never a pointer preceding its version.
+func (k *KVServer) writeVersionPair(version, head Command) error {
+	if k.closing.Load() {
+		return os.ErrClosed
+	}
+	k.cpMu.RLock()
+	err := k.wal.AppendPairAndApply(
+		storage.WALRecord{Op: storage.WALOpPut, Key: version.Key, Value: version.Value},
+		storage.WALRecord{Op: storage.WALOpPut, Key: head.Key, Value: head.Value},
+		k.publishRecord)
+	k.cpMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	k.maybeCheckpoint(2)
 	return nil
 }
 
@@ -188,12 +208,12 @@ func checkpointInterval() int64 {
 
 // maybeCheckpoint 累计写达到阈值时触发一次 checkpoint。Add 原子自增保证同一阈值
 // 仅一个 goroutine 命中触发。
-func (k *KVServer) maybeCheckpoint() {
+func (k *KVServer) maybeCheckpoint(records int64) {
 	n := checkpointInterval()
 	if n <= 0 {
 		return
 	}
-	if k.writeCount.Add(1)%n == 0 {
+	if k.writeCount.Add(records)%n < records {
 		k.Checkpoint()
 	}
 }
