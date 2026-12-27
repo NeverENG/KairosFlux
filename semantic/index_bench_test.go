@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -25,10 +26,16 @@ func benchmarkSelection(b *testing.B, count int) {
 		b.Fatal(err)
 	}
 	opts := storage.Options{Dir: b.TempDir(), Projection: index.Projection()}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
 	metas, err := benchdata.Profiles(opts, count)
+	build := time.Since(start)
+	runtime.ReadMemStats(&after)
 	if err != nil {
 		b.Fatal(err)
 	}
+	b.Logf("build=%s rows/s=%.2f alloc-B/row=%.2f allocs/row=%.2f", build, float64(count)/build.Seconds(), float64(after.TotalAlloc-before.TotalAlloc)/float64(count), float64(after.Mallocs-before.Mallocs)/float64(count))
 	var primary, sidecar int64
 	for _, m := range metas {
 		info, err := os.Stat(m.Filepath + ".terms")

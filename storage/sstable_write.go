@@ -2,7 +2,6 @@
 package storage
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
@@ -104,51 +103,19 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 
 	terms := ss.newTerms(fullPath)
 	defer terms.abort()
-	// 构建数据 buffer + 块索引
-	var blockIdx []blockMeta
-
-	// 数据段先攒在内存 buffer 里再一次写出。此处的 binary.Write 不检查错误是安全的：
-	// 目标是 bytes.Buffer，其 Write 按文档永不返回错误（容量不足时直接 panic）。
-	var buf bytes.Buffer
-	for i, entry := range entries {
+	enc := newTableEncoder(file, len(entries))
+	for _, entry := range entries {
 		terms.observe(entry.Key, entry.Value, prepared)
-		bi := i / SSTableBlockSize
-		if i%SSTableBlockSize == 0 {
-			blockIdx = append(blockIdx, blockMeta{blockOffset: int64(buf.Len())})
-		}
-		blockIdx[bi].lastKey = entry.Key
-
-		binary.Write(&buf, binary.BigEndian, uint32(len(entry.Key)))
-		buf.Write(entry.Key)
-		if entry.Value == nil { // 墓碑：仅写哨兵长度，无 value 字节
-			binary.Write(&buf, binary.BigEndian, tombstoneValLen)
-		} else {
-			binary.Write(&buf, binary.BigEndian, uint32(len(entry.Value)))
-			buf.Write(entry.Value)
+		if err := enc.row(entry.Key, entry.Value); err != nil {
+			return fmt.Errorf("write SSTable row: %w", err)
 		}
 	}
-
-	// 写数据
-	if _, err := file.Write(buf.Bytes()); err != nil {
-		return err
-	}
-
-	// 数据区已写完，此处的偏移即块索引起点，也是读路径推算末块长度的依据。
-	indexStart, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return fmt.Errorf("locate index offset failed: %w", err)
-	}
-
-	keys := make([][]byte, len(entries))
-	for i := range entries {
-		keys[i] = entries[i].Key
-	}
-	pb, err := writeTail(file, blockIdx, keys, indexStart)
+	pb, err := enc.finish()
 	if err != nil {
 		return fmt.Errorf("write SSTable tail failed: %w", err)
 	}
 
-	size, err := ss.publishTable(file, terms, indexStart, blockIdx, pb)
+	size, err := ss.publishTable(file, terms, enc.offset, enc.blocks, pb)
 	if err != nil {
 		return fmt.Errorf("publish SSTable: %w", err)
 	}
@@ -324,16 +291,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	}
 	defer file.abort()
 
-	// K 路归并流式写出：value 直接落盘，仅累积块索引(每块一条)与 key(供布隆)，
-	// 不再把全部源条目读入内存。
-	var blockIdx []blockMeta
-	var keys [][]byte
-	var minKey, maxKey []byte
-	var dataOffset int64
-	// 数据段经 bufio 写出。循环内的 Write 不逐个检查错误是安全的：bufio.Writer 记住
-	// 首个错误并在其后所有 Write 与 Flush 上返回它，而下方 bw.Flush() 的错误是被检查的。
-	bw := bufio.NewWriter(file)
-
+	enc := newTableEncoder(file, 0)
 	derived := derivedWriter{path: fullPath + ".derived"}
 	if ss.newCollector != nil {
 		derived.collector = ss.newCollector()
@@ -341,68 +299,31 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	defer derived.abort()
 	terms := ss.newTerms(fullPath)
 	defer terms.abort()
-	count := 0
 	for mi.Next() {
-		k := mi.Key()
-		v := mi.Value()
+		k, v := mi.Key(), mi.Value()
 		derived.observe(k, v)
 		terms.observe(k, v, nil)
-		bi := count / SSTableBlockSize
-		if count%SSTableBlockSize == 0 {
-			blockIdx = append(blockIdx, blockMeta{blockOffset: dataOffset})
+		if err := enc.row(k, v); err != nil {
+			slog.Error("failed to write merged entry", "error", err)
+			return nil
 		}
-		blockIdx[bi].lastKey = k
-
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], uint32(len(k)))
-		bw.Write(hdr[:])
-		bw.Write(k)
-		if v == nil { // 墓碑：写哨兵长度，无 value 字节
-			binary.BigEndian.PutUint32(hdr[:], tombstoneValLen)
-			bw.Write(hdr[:])
-			dataOffset += int64(8 + len(k))
-		} else {
-			binary.BigEndian.PutUint32(hdr[:], uint32(len(v)))
-			bw.Write(hdr[:])
-			if _, werr := bw.Write(v); werr != nil {
-				slog.Error("failed to write merged entry", "error", werr)
-				return nil
-			}
-			dataOffset += int64(8 + len(k) + len(v))
-		}
-
-		keys = append(keys, k) // k 为迭代器新分配，安全持有
-		if count == 0 {
-			minKey = k
-		}
-		maxKey = k
-		count++
 	}
 	if err := mi.Err(); err != nil {
 		slog.Error("merge iteration failed", "error", err)
 		return nil
 	}
+	count := len(enc.keys)
 	if count == 0 {
 		slog.Warn("no entries to merge")
 		return nil
 	}
-	if err := bw.Flush(); err != nil {
-		slog.Error("failed to flush merged data", "error", err)
-		return nil
-	}
-
-	indexStart, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		slog.Error("failed to locate index offset for merged SSTable", "error", err)
-		return nil
-	}
-	pb, err := writeTail(file, blockIdx, keys, indexStart)
+	pb, err := enc.finish()
 	if err != nil {
 		slog.Error("failed to write merged SSTable tail", "error", err)
 		return nil
 	}
 
-	size, err := ss.publishTable(file, terms, indexStart, blockIdx, pb)
+	size, err := ss.publishTable(file, terms, enc.offset, enc.blocks, pb)
 	if err != nil {
 		slog.Error("failed to publish merged SSTable", "error", err)
 		return nil
@@ -411,8 +332,8 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	newMeta := &SSTableMeta{
 		Level:       targetLevel,
 		Filepath:    fullPath,
-		MinKey:      minKey,
-		MaxKey:      maxKey,
+		MinKey:      enc.keys[0],
+		MaxKey:      enc.keys[count-1],
 		Size:        size,
 		MaxKeyKnown: true,
 	}
