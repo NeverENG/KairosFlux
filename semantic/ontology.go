@@ -171,3 +171,11 @@ func reconcile(p Predicate, pin evidence.Ref, rows []observation) Identity {
 	}
 	return id
 }
+
+// Scope identifies the endpoint selection contract and business window.
+func (o Ontology) Scope() evidence.Scope {
+	if o.base == nil {
+		return evidence.Scope{}
+	}
+	return o.base.Scope()
+}

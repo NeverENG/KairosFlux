@@ -311,3 +311,11 @@ func (b Summary) rebind(p *Plan, start int) Summary {
 	}
 	return b
 }
+
+// Scope identifies the selection contract and business window of the index.
+func (x *Index) Scope() evidence.Scope {
+	if x == nil || x.snapshot == nil {
+		return evidence.Scope{}
+	}
+	return x.snapshot.Scope()
+}
