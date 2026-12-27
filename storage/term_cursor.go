@@ -188,8 +188,40 @@ func copyResult(rows []LogEntry) []LogEntry {
 		}
 	}
 	out := make([]LogEntry, len(rows))
-	for i, row := range rows {
-		out[i] = LogEntry{Key: bytes.Clone(row.Key), Value: bytes.Clone(row.Value)}
+	// Short keys and values share a bounded allocation. Capping every slice
+	// prevents append from reaching another field. Large values stay independent
+	// so retaining one key cannot keep an entire large result alive.
+	const slab = 16 << 10
+	for start := 0; start < len(rows); {
+		size, end := 0, start
+		for end < len(rows) {
+			n := len(rows[end].Key) + len(rows[end].Value)
+			if n > slab-size {
+				break
+			}
+			size += n
+			end++
+		}
+		if start == end {
+			out[start] = LogEntry{Key: bytes.Clone(rows[start].Key), Value: bytes.Clone(rows[start].Value)}
+			start++
+			continue
+		}
+		buf := make([]byte, size)
+		for ; start < end; start++ {
+			out[start].Key = takeField(&buf, rows[start].Key)
+			out[start].Value = takeField(&buf, rows[start].Value)
+		}
 	}
 	return out
+}
+
+func takeField(buf *[]byte, src []byte) []byte {
+	if src == nil {
+		return nil
+	}
+	n := copy(*buf, src)
+	dst := (*buf)[:n:n]
+	*buf = (*buf)[n:]
+	return dst
 }
