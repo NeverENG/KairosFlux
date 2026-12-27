@@ -16,6 +16,8 @@
 
 [假设、验证与认知演进 KFP 008](docs/proposals/008-belief.md) · 跨源条件发现、留出验证、反例追溯与增量修订。
 
+[实体与关系发现 KFP 009](docs/proposals/009-semantic-discovery.md) · 从异构键发现跨源引用，寻找能区分竞争假设的样本，按索引变化重验。
+
 **KairosFlux 是 QuantScore 研究员 Agent 与 QuantBrew 量化内核的时序数据和研究记忆层。** 它在本地持久化行情、版本化研究记录与回测证据，让研究过程可以按时点回看、按来源核对，而不是只存在 Agent 的聊天上下文里。默认形态是单机 Go 数据库（WAL + LSM）；分布式路径可选。
 
 | 系统 | 边界 |
