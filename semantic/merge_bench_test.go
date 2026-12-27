@@ -13,12 +13,39 @@ import (
 	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
-func BenchmarkMergeMillion(b *testing.B)    { benchmarkMergeProfiles(b, 1_000_000) }
-func BenchmarkMergeTenMillion(b *testing.B) { benchmarkMergeProfiles(b, 10_000_000) }
+func BenchmarkMergeMillion(b *testing.B)    { benchmarkMergeProfiles(b, 1_000_000, 0) }
+func BenchmarkMergeTenMillion(b *testing.B) { benchmarkMergeProfiles(b, 10_000_000, 0) }
+
+func BenchmarkMergeShiftTenMillion(b *testing.B) { benchmarkMergeProfiles(b, 10_000_000, 1) }
+
+func BenchmarkMergeOffsets(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		offset int
+	}{{"aligned", 0}, {"one", 1}, {"cross-block", 65}, {"interleaved", -1}} {
+		b.Run(tc.name, func(b *testing.B) { benchmarkMergeProfiles(b, 1_000_000, tc.offset) })
+	}
+}
+
+// Extra metadata sorts before the profiles, or immediately before each
+// 64th profile. It carries no version terms but shifts physical row numbers.
+func mergeMarkers(count, offset int) []storage.LogEntry {
+	var out []storage.LogEntry
+	if offset < 0 {
+		for i := 0; i < count; i += 64 {
+			out = append(out, storage.LogEntry{Key: []byte(fmt.Sprintf("profile/%07d!", i)), Value: []byte("meta")})
+		}
+	} else {
+		for i := range offset {
+			out = append(out, storage.LogEntry{Key: []byte(fmt.Sprintf("meta/%07d", i)), Value: []byte("meta")})
+		}
+	}
+	return out
+}
 
 // Measure only the explicit merge. Reopen the output, select one owner,
 // then check every pointer, version key and payload against the fixture.
-func benchmarkMergeProfiles(b *testing.B, count int) {
+func benchmarkMergeProfiles(b *testing.B, count, offset int) {
 	if b.N != 1 {
 		b.Fatal("use -benchtime=1x")
 	}
@@ -31,6 +58,12 @@ func benchmarkMergeProfiles(b *testing.B, count int) {
 	build := time.Now()
 	if _, err := benchdata.Profiles(opts, count); err != nil {
 		b.Fatal(err)
+	}
+	markers := mergeMarkers(count, offset)
+	if len(markers) != 0 {
+		if err := storage.NewSSTable(opts).WriteToSSTable(markers); err != nil {
+			b.Fatal(err)
+		}
 	}
 	built := time.Since(build)
 	db := storage.NewEngine(opts)
@@ -85,10 +118,17 @@ func benchmarkMergeProfiles(b *testing.B, count int) {
 		b.Fatal(rows, s, err)
 	}
 	start := time.Now()
-	seen := 0
+	seen, extra := 0, 0
 	var key string
 	var hash string
 	err = db.ScanRangeChecked(nil, nil, func(k, v []byte) bool {
+		if extra < len(markers) && (offset > 0 || seen == extra*128) {
+			if !bytes.Equal(k, markers[extra].Key) || !bytes.Equal(v, markers[extra].Value) {
+				b.Fatal("wrong metadata", extra)
+			}
+			extra++
+			return true
+		}
 		if seen%2 == 0 {
 			key = fmt.Sprintf("profile/%07d", seen/2)
 			hash = temporal.HashPayload([]byte(fmt.Sprintf(`{"owner":"M%d","region":"east"}`, seen/2)))
@@ -104,8 +144,8 @@ func benchmarkMergeProfiles(b *testing.B, count int) {
 		seen++
 		return true
 	})
-	if err != nil || seen != 2*count {
+	if err != nil || seen != 2*count || extra != len(markers) {
 		b.Fatal(seen, err)
 	}
-	b.Logf("checked=%d verify=%s", seen, time.Since(start))
+	b.Logf("checked=%d metadata=%d verify=%s", seen, extra, time.Since(start))
 }
