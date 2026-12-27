@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/ChronoBrew/KairosFlux/internal/benchdata"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/storage"
 )
@@ -16,7 +17,6 @@ func BenchmarkSemanticMillion(b *testing.B)    { benchmarkSelection(b, 1_000_000
 func BenchmarkSemanticTenMillion(b *testing.B) { benchmarkSelection(b, 10_000_000) }
 
 func benchmarkSelection(b *testing.B, count int) {
-	const batch = 16384
 	ctx := context.Background()
 	model := KV()
 	index, err := model.Index("profiles")
@@ -24,22 +24,12 @@ func benchmarkSelection(b *testing.B, count int) {
 		b.Fatal(err)
 	}
 	opts := storage.Options{Dir: b.TempDir(), Projection: index.Projection()}
-	tables := storage.NewSSTable(opts)
-	for start := 0; start < count; start += batch {
-		rows := make([]storage.LogEntry, 0, 2*batch)
-		for i := start; i < min(start+batch, count); i++ {
-			k := fmt.Sprintf("profile/%07d", i)
-			body := []byte(fmt.Sprintf(`{"owner":"M%d","region":"east"}`, i))
-			hash := temporal.HashPayload(body)
-			rows = append(rows, storage.LogEntry{Key: []byte(temporal.CurrentStorageKey(k)), Value: temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: 1, PayloadHash: hash})},
-				storage.LogEntry{Key: []byte(temporal.VersionStorageKey(k, 1)), Value: temporal.EncodeVersionRecord(temporal.Version{Payload: body, PersistedHash: hash})})
-		}
-		if err := tables.WriteToSSTable(rows); err != nil {
-			b.Fatal(err)
-		}
+	metas, err := benchdata.Profiles(opts, count)
+	if err != nil {
+		b.Fatal(err)
 	}
 	var primary, sidecar int64
-	for _, m := range tables.Metas() {
+	for _, m := range metas {
 		info, err := os.Stat(m.Filepath + ".terms")
 		if err != nil {
 			b.Fatal(err)
@@ -47,7 +37,7 @@ func benchmarkSelection(b *testing.B, count int) {
 		primary += m.Size
 		sidecar += info.Size()
 	}
-	b.Logf("rows=%d tables=%d primary=%d sidecar=%d", count, len(tables.Metas()), primary, sidecar)
+	b.Logf("rows=%d tables=%d primary=%d sidecar=%d", count, len(metas), primary, sidecar)
 	db := storage.NewEngine(opts)
 	defer db.Close()
 	const target = "M500001"

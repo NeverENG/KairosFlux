@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,37 +63,7 @@ func BenchmarkConcurrentRefresh(b *testing.B) {
 	if err != nil || len(first.Sources()["profiles"].Keys()) != 8 {
 		b.Fatal("invalid fixture", err)
 	}
-	for _, workers := range []int{1, 8, 32} {
-		b.Run(fmt.Sprintf("clients=%d", workers), func(b *testing.B) {
-			durations := make([]time.Duration, b.N)
-			var wg sync.WaitGroup
-			start := make(chan struct{})
-			for w := range min(workers, b.N) {
-				wg.Go(func() {
-					<-start
-					for i := w; i < b.N; i += workers {
-						begin := time.Now()
-						got, err := read()
-						durations[i] = time.Since(begin)
-						if err != nil || got.ID() != first.ID() {
-							b.Errorf("sample %d inconsistent: %v", i, err)
-							return
-						}
-					}
-				})
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			close(start)
-			wg.Wait()
-			b.StopTimer()
-			slices.Sort(durations)
-			for _, p := range []int{50, 95, 99} {
-				b.ReportMetric(float64(durations[(p*b.N+99)/100-1])/1e6, fmt.Sprintf("p%d-ms", p))
-			}
-			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
-		})
-	}
+	benchmarkRefreshClients(b, read, first.ID())
 }
 
 // Compare direct skill calls with repeated loopback requests. Exclude setup.
