@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -352,8 +353,8 @@ func (k *KVServer) Scan(start, end []byte, pred predicate.Predicate, limit int) 
 			return true
 		}
 		out = append(out, proto.ScanEntry{
-			Key:   append([]byte(nil), key...),
-			Value: append([]byte(nil), value...),
+			Key:   bytes.Clone(key),
+			Value: bytes.Clone(value),
 		})
 		if len(out) >= limit {
 			if limit == maxScanResults {
@@ -375,8 +376,8 @@ func (k *KVServer) ScanRaw(start, end []byte) []proto.ScanEntry {
 	out := make([]proto.ScanEntry, 0)
 	k.storage.ScanRange(start, end, func(key, value []byte) bool {
 		out = append(out, proto.ScanEntry{
-			Key:   append([]byte(nil), key...),
-			Value: append([]byte(nil), value...),
+			Key:   bytes.Clone(key),
+			Value: bytes.Clone(value),
 		})
 		return true
 	})

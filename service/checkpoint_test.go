@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,9 @@ import (
 	"time"
 
 	"github.com/ChronoBrew/KairosFlux/config"
+	"github.com/ChronoBrew/KairosFlux/predicate"
+	"github.com/ChronoBrew/KairosFlux/proto"
+	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
 // setupStandalone 配置一个 standalone KVServer，指定 memtable flush 阈值，返回实例与清理函数。
@@ -138,5 +142,54 @@ func TestCheckpoint_BoundsWALGrowth(t *testing.T) {
 		if _, err := kv.Get(key); err != nil {
 			t.Fatalf("key %s lost after bounded checkpoints: %v", key, err)
 		}
+	}
+}
+
+// A present empty value shadows older content, while a tombstone hides the key.
+func TestCheckpointEmptyValueAndDeletion(t *testing.T) {
+	kv, _, cleanup := setupStandalone(t, 100)
+	defer cleanup()
+	defer func() { _ = kv.Close() }()
+	empty, deleted := []byte("empty"), []byte("deleted")
+	for _, key := range [][]byte{empty, deleted} {
+		if err := kv.Write(Command{Type: CommandPut, Key: key, Value: []byte("old")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kv.storage.Flush()
+	if err := kv.Write(Command{Type: CommandPut, Key: empty, Value: []byte{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Write(Command{Type: CommandDelete, Key: deleted}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string) {
+		t.Helper()
+		if val, err := kv.Get(empty); err != nil || val == nil || len(val) != 0 {
+			t.Errorf("%s: empty key = %#v, %v", stage, val, err)
+		}
+		if _, err := kv.Get(deleted); !errors.Is(err, storage.ErrKeyNotFound) {
+			t.Errorf("%s: deleted key lookup returned %v", stage, err)
+		}
+		for name, rows := range map[string][]proto.ScanEntry{
+			"raw":      kv.ScanRaw(nil, nil),
+			"business": kv.Scan(nil, nil, predicate.Predicate{Op: predicate.OpNone}, 0),
+		} {
+			if len(rows) != 1 || string(rows[0].Key) != "empty" || rows[0].Value == nil || len(rows[0].Value) != 0 {
+				t.Errorf("%s: %s scan = %#v", stage, name, rows)
+			}
+		}
+	}
+	check("memtable")
+	for _, stage := range []string{"WAL", "SSTable"} {
+		if stage == "SSTable" {
+			kv.storage.Flush()
+		}
+		kv.Checkpoint()
+		if err := kv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		kv = NewKVServer()
+		check(stage)
 	}
 }

@@ -229,11 +229,7 @@ func collectRange(sl *SkipList, start, end []byte) []LogEntry {
 		if len(end) > 0 && bytes.Compare(p.Key, end) > 0 {
 			break
 		}
-		e := LogEntry{Key: append([]byte(nil), p.Key...)}
-		if p.Value != nil { // 保留 nil-vs-空切片语义：nil=墓碑
-			e.Value = append([]byte(nil), p.Value...)
-		}
-		out = append(out, e)
+		out = append(out, LogEntry{Key: bytes.Clone(p.Key), Value: bytes.Clone(p.Value)})
 	}
 	return out
 }
@@ -269,11 +265,7 @@ func (m *Engine) SnapshotLive() []LogEntry {
 			a = a.Next[0]
 			d = d.Next[0]
 		}
-		e := LogEntry{Key: append([]byte(nil), key...)}
-		if val != nil { // 保留 nil-vs-空切片语义：nil=墓碑，非 nil=普通写
-			e.Value = append([]byte(nil), val...)
-		}
-		out = append(out, e)
+		out = append(out, LogEntry{Key: bytes.Clone(key), Value: bytes.Clone(val)})
 	}
 	return out
 }
