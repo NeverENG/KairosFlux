@@ -118,4 +118,40 @@ func benchmarkSelection(b *testing.B, count int) {
 			b.ReportMetric(float64(s.IndexBytes), "index-B/op")
 		})
 	}
+
+	// Run last. One revision moves the only match out of the selection, the
+	// next brings it back. Check both sides of pointer publication and flush.
+	b.Run("revision", func(b *testing.B) {
+		cursor := db.TrackTerms(opts.Projection.Revision, terms...)
+		seq := uint64(1)
+		check := func(seq uint64) {
+			rows, _, err := cursor.Read(ctx)
+			if err != nil || len(rows) != int(seq%2) || (len(rows) > 0 && string(rows[0].Key) != temporal.VersionStorageKey(key, seq)) {
+				b.Fatalf("want revision %d, got %d hits, err=%v", seq, len(rows), err)
+			}
+		}
+		check(seq)
+		b.ReportAllocs()
+		for b.Loop() {
+			seq++
+			region := "east"
+			if seq%2 == 0 {
+				region = "west"
+			}
+			raw := []byte(fmt.Sprintf(`{"owner":"%s","region":"%s"}`, target, region))
+			hash := temporal.HashPayload(raw)
+			v := temporal.EncodeVersionRecord(temporal.Version{Payload: raw, PersistedHash: hash})
+			if err := db.Put([]byte(temporal.VersionStorageKey(key, seq)), v); err != nil {
+				b.Fatal(err)
+			}
+			check(seq - 1)
+			head := temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: hash})
+			if err := db.Put([]byte(temporal.CurrentStorageKey(key)), head); err != nil {
+				b.Fatal(err)
+			}
+			check(seq)
+		}
+		db.Flush()
+		check(seq)
+	})
 }
