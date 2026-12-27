@@ -182,3 +182,31 @@ func (m Miner) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 	})
 	return out, nil
 }
+
+// Investigation keeps the discovery claim and its independent challenge
+// together, including candidates that failed verification.
+type Investigation struct {
+	Proposal Proposal
+	Belief   *Belief
+}
+
+// Investigate ranks on discovery data alone and fixes the budget before
+// examining validation results. No refuted candidate is dropped or replaced.
+func (m Miner) Investigate(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, domain string, policy Policy, limit int) ([]Investigation, error) {
+	if limit < 1 || policy.MinValidation < 1 || a == nil {
+		return nil, ErrInvalid
+	}
+	proposals, err := m.Discover(ctx, s, domain, policy.MinDiscovery)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Investigation, 0, min(limit, len(proposals)))
+	for _, proposal := range proposals[:cap(out)] {
+		b, err := Verify(ctx, a, s, proposal.Hypothesis, m.Program(), policy)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Investigation{proposal, b})
+	}
+	return out, nil
+}
