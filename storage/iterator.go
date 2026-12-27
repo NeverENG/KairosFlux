@@ -20,6 +20,7 @@ import (
 // 修改文件内偏移，故任意多个并发扫描可同读一个句柄，进程句柄峰值由表数界定，
 // 不再随并发扫描数倍增。
 type sstableIterator struct {
+	hdr [4]byte // 仅迭代器内部读取长度，避免每行向 io.ReadFull 传递新分配的切片。
 	// f 是 fdCache 的常驻共享句柄；ss/path 供 Close 释放引用。
 	f    *os.File
 	ss   *SSTable
@@ -106,14 +107,21 @@ func newSSTableIterator(ss *SSTable, path string) (*sstableIterator, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 每个归并源独占一个缓冲区。小表只预留数据区大小，旧格式
+	// 无可靠边界时仍使用默认上限。
+	dataEnd := sstableDataEnd(f)
+	size := iterReadBufSize
+	if dataEnd > 0 && dataEnd < int64(size) {
+		size = int(dataEnd)
+	}
 	rr := &readAtReader{f: f}
 	return &sstableIterator{
 		f:       f,
 		ss:      ss,
 		path:    path,
 		rr:      rr,
-		r:       bufio.NewReaderSize(rr, iterReadBufSize),
-		dataEnd: sstableDataEnd(f),
+		r:       bufio.NewReaderSize(rr, size),
+		dataEnd: dataEnd,
 	}, nil
 }
 
@@ -150,24 +158,23 @@ func (it *sstableIterator) Next() bool {
 		return false
 	}
 
-	var hdr [4]byte
-	if _, err := io.ReadFull(it.r, hdr[:]); err != nil {
+	if _, err := io.ReadFull(it.r, it.hdr[:]); err != nil {
 		if err != io.EOF && err != io.ErrUnexpectedEOF {
 			it.err = err
 		}
 		return false
 	}
-	keyLen := binary.BigEndian.Uint32(hdr[:])
+	keyLen := binary.BigEndian.Uint32(it.hdr[:])
 	key := make([]byte, keyLen)
 	if _, err := io.ReadFull(it.r, key); err != nil {
 		it.err = err
 		return false
 	}
-	if _, err := io.ReadFull(it.r, hdr[:]); err != nil {
+	if _, err := io.ReadFull(it.r, it.hdr[:]); err != nil {
 		it.err = err
 		return false
 	}
-	valLen := binary.BigEndian.Uint32(hdr[:])
+	valLen := binary.BigEndian.Uint32(it.hdr[:])
 
 	if valLen == tombstoneValLen { // 墓碑：无 value 字节，value 还原为 nil
 		it.pos += int64(8) + int64(keyLen)
