@@ -133,3 +133,41 @@ func TestInvestigation(t *testing.T) {
 		t.Fatal(fixed.Attempts)
 	}
 }
+
+func TestInterpretWithoutSelfConfirmation(t *testing.T) {
+	ctx := context.Background()
+	base, _ := dataset(t, "", "")
+	o, _ := semantic.KV().Ontology(base)
+	var registry semantic.Study
+	for _, domain := range []string{"registry", "billing"} {
+		s, _ := bridge(t, domain, "", 2)
+		if domain == "registry" {
+			registry = s
+		}
+		var err error
+		o, err = o.Learn(ctx, ownership, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(s semantic.Study, n int, state semantic.IdentityState) semantic.Interpretation {
+		t.Helper()
+		results, err := o.Interpret(ctx, s, n)
+		if err != nil || len(results) != 1 || results[0].State != state {
+			t.Fatal(results, err)
+		}
+		return results[0]
+	}
+	check(registry, 2, semantic.Pending)
+	unknown, _ := bridge(t, "events", "", 2)
+	hit := check(unknown, 2, semantic.Corroborated)
+	if hit.Matched != 48 || hit.Role != "owner" {
+		t.Fatal(hit)
+	}
+	check(unknown, 49, semantic.Pending)
+	changed, _ := bridge(t, "events", "swap", 2)
+	mismatch := check(changed, 2, semantic.Conflicting)
+	if mismatch.Counterexample == nil || mismatch.Counterexample.First.Right == mismatch.Counterexample.Second.Right {
+		t.Fatal(mismatch)
+	}
+}
