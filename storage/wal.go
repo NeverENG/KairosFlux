@@ -25,6 +25,8 @@ const (
 // walMaxBatch 单次 group commit 最多攒多少条记录再 fsync，防止极端突发下批次无界增长。
 const walMaxBatch = 256
 
+const walBufferSize = 64 << 10
+
 // walReq 一条待落盘的写请求；done 用于回传该请求所在批次的 fsync 结果。
 type walReq struct {
 	op    uint8
@@ -156,15 +158,22 @@ func (w *WAL) Rewrite(records []WALRecord) error {
 func (w *WAL) flushLoop() {
 	defer close(w.done)
 	batch := make([]*walReq, 0, walMaxBatch)
+	writer := bufio.NewWriterSize(w.file, walBufferSize)
 	for {
 		select {
 		case first := <-w.reqCh:
 			batch = append(batch[:0], first)
 			w.drainInto(&batch)
-			w.commit(batch)
+			w.commit(writer, batch)
 			clear(batch)
 		case rw := <-w.rewriteCh:
-			rw.done <- w.doRewrite(rw.records)
+			old := w.file
+			err := w.doRewrite(rw.records)
+			if w.file != old {
+				// The rename may have succeeded even if directory sync failed.
+				writer.Reset(w.file)
+			}
+			rw.done <- err
 		case <-w.closeCh:
 			return
 		}
@@ -184,12 +193,15 @@ func (w *WAL) drainInto(batch *[]*walReq) {
 }
 
 // commit 顺序写入整批记录后只 fsync 一次，并把同一结果回传给批内每个等待者。
-func (w *WAL) commit(batch []*walReq) {
+func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 	var err error
 	for _, r := range batch {
 		if err == nil {
-			err = w.writeRecord(r.op, r.key, r.value)
+			err = bufferRecord(writer, r.op, r.key, r.value)
 		}
+	}
+	if err == nil {
+		err = writer.Flush()
 	}
 	if err == nil {
 		err = w.file.Sync()
@@ -211,11 +223,16 @@ func (w *WAL) doRewrite(records []WALRecord) error {
 	if err != nil {
 		return err
 	}
+	writer := bufio.NewWriterSize(tmp, walBufferSize)
 	for _, r := range records {
-		if _, err := tmp.Write(encodeRecord(r.Op, r.Key, r.Value)); err != nil {
+		if err := bufferRecord(writer, r.Op, r.Key, r.Value); err != nil {
 			tmp.Close()
 			return err
 		}
+	}
+	if err := writer.Flush(); err != nil {
+		tmp.Close()
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
@@ -247,21 +264,29 @@ func checkRecord(op uint8, key, value []byte) error {
 	return nil
 }
 
-// encodeRecord 编码一条 WAL 记录：[op u8][klen u32][vlen u32][key][value]（BigEndian）。
-func encodeRecord(op uint8, key, value []byte) []byte {
-	buf := make([]byte, 9, 9+len(key)+len(value))
-	buf[0] = op
-	binary.BigEndian.PutUint32(buf[1:5], uint32(len(key)))
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(value)))
-	buf = append(buf, key...)
-	buf = append(buf, value...)
-	return buf
+// Keep each record contiguous. Large records bypass the shared buffer
+// after flushing earlier records, so they never grow its retained capacity.
+func bufferRecord(w *bufio.Writer, op uint8, key, value []byte) error {
+	size := 9 + len(key) + len(value)
+	if size > w.Available() {
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	buf := w.AvailableBuffer()
+	if size > cap(buf) {
+		buf = make([]byte, 0, size)
+	}
+	_, err := w.Write(appendRecord(buf, op, key, value))
+	return err
 }
 
-// writeRecord 把单条记录字节写入文件（不 fsync）。O_APPEND 保证单次 Write 原子追加。
-func (w *WAL) writeRecord(op uint8, key, value []byte) error {
-	_, err := w.file.Write(encodeRecord(op, key, value))
-	return err
+func appendRecord(buf []byte, op uint8, key, value []byte) []byte {
+	buf = append(buf, op)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(key)))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(value)))
+	buf = append(buf, key...)
+	return append(buf, value...)
 }
 
 // fsyncDir fsync 目录项，使其中文件的 rename 本身持久（崩溃后 rename 不丢失）。

@@ -147,3 +147,14 @@ func TestWALRecoveryChecksLengthBeforeAllocation(t *testing.T) {
 		t.Fatal(info, err)
 	}
 }
+
+// Independent reference encoder for the original on-disk format.
+func encodeRecord(op uint8, key, value []byte) []byte {
+	buf := make([]byte, 9, 9+len(key)+len(value))
+	buf[0] = op
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(key)))
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(value)))
+	buf = append(buf, key...)
+	buf = append(buf, value...)
+	return buf
+}
