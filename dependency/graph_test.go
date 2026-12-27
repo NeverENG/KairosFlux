@@ -206,3 +206,46 @@ func TestFailedRevisionIsAtomic(t *testing.T) {
 	}
 	ran(t, r, "pick", "guard")
 }
+
+func TestFieldCutoffAndSourceIsolation(t *testing.T) {
+	ctx := context.Background()
+	m := memory{}
+	m.write("x", "constant")
+	other := memory{}
+	other.write("x", "first")
+	input := func() Input {
+		sources := []evidence.Source{}
+		for name, reader := range map[string]memory{"a": m, "b": other} {
+			v := reader["x"]
+			sources = append(sources, evidence.Source{Reader: reader, Cut: evidence.Cut{Name: name, Position: "1", Refs: []evidence.Ref{evidence.Pin("x", v.Seq, v.Payload)}}})
+		}
+		s, err := evidence.Capture(ctx, memory{}, evidence.Scope{Name: "x", Until: 10}, sources...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Input{Snapshot: s}
+	}
+	g, err := Build(ctx, input(),
+		Rule{"both", "1", func(ctx context.Context, v *View) (Fields, error) {
+			a, _ := v.Payload("a", "x")
+			b, _ := v.Payload("b", "x")
+			return Fields{"a": a, "b": b}, nil
+		}},
+		rule("a", func(v *View) string { b, _ := v.Get("both", "a"); return string(b) }),
+		rule("b", func(v *View) string { b, _ := v.Get("both", "b"); return string(b) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(g.Subscribers(Read{Output, "both", "b"}), []string{"b"}) {
+		t.Fatal("wrong reverse index")
+	}
+	other.write("x", "second")
+	_, r, err := g.Refresh(ctx, input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran(t, r, "both", "b")
+	if !slices.Equal(r.Steps[0].Causes, []Read{{Content, "b", "x"}}) || !slices.Equal(r.Steps[0].Changed, []string{"b"}) {
+		t.Fatal(r)
+	}
+}

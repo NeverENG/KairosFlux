@@ -76,13 +76,40 @@ func (s *Snapshot) Cuts() []Cut {
 	return cuts
 }
 
+// SourceView is a read-only view of a single cut. It does not copy pins.
+type SourceView struct{ cut Cut }
+
+func (s *Snapshot) Sources() map[string]SourceView {
+	out := make(map[string]SourceView, len(s.m.Cuts))
+	for _, c := range s.m.Cuts {
+		out[c.Name] = SourceView{c}
+	}
+	return out
+}
+
+func (v SourceView) Complete() bool   { return v.cut.Complete }
+func (v SourceView) Position() string { return v.cut.Position }
+func (v SourceView) Keys() []string {
+	keys := make([]string, len(v.cut.Refs))
+	for i, r := range v.cut.Refs {
+		keys[i] = r.Key
+	}
+	return keys
+}
+func (v SourceView) Lookup(key string) (Ref, bool) {
+	i, ok := slices.BinarySearchFunc(v.cut.Refs, key, func(p Ref, k string) int { return cmp.Compare(p.Key, k) })
+	if !ok {
+		return Ref{}, false
+	}
+	return v.cut.Refs[i], true
+}
+
 // Resolve requires membership, even when another pin has the same content.
 func (s *Snapshot) Resolve(r Ref) ([]byte, error) {
 	i, ok := slices.BinarySearchFunc(s.m.Cuts, r.Source, func(c Cut, k string) int { return cmp.Compare(c.Name, k) })
 	if ok {
-		refs := s.m.Cuts[i].Refs
-		j, found := slices.BinarySearchFunc(refs, r.Key, func(p Ref, k string) int { return cmp.Compare(p.Key, k) })
-		if found && refs[j] == r {
+		view := SourceView{s.m.Cuts[i]}
+		if pin, found := view.Lookup(r.Key); found && pin == r {
 			return bytes.Clone(s.blocks[r.PayloadHash]), nil
 		}
 	}

@@ -5,7 +5,6 @@ package dependency
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -43,7 +42,7 @@ const (
 type facts struct {
 	snapshot *evidence.Snapshot
 	external map[string]Fields
-	cuts     map[string]evidence.Cut
+	cuts     map[string]evidence.SourceView
 }
 
 func valid(s string) bool { return s != "" && utf8.ValidString(s) }
@@ -63,10 +62,7 @@ func bind(in Input) (facts, error) {
 	if in.Snapshot == nil || in.Snapshot.ID() == "" {
 		return facts{}, ErrInvalid
 	}
-	f := facts{in.Snapshot, map[string]Fields{}, map[string]evidence.Cut{}}
-	for _, c := range in.Snapshot.Cuts() {
-		f.cuts[c.Name] = c
-	}
+	f := facts{in.Snapshot, map[string]Fields{}, in.Snapshot.Sources()}
 	for _, p := range in.Projections {
 		if p.SnapshotID != in.Snapshot.ID() {
 			return facts{}, fmt.Errorf("%w: stale projection", ErrInvalid)
@@ -94,7 +90,7 @@ type View struct {
 	err   error
 }
 
-func (v *View) cut(kind, source, key string) evidence.Cut {
+func (v *View) cut(kind, source, key string) evidence.SourceView {
 	c, ok := v.g.facts.cuts[source]
 	if !ok || ((kind == Content || kind == Version) && !valid(key)) {
 		v.err = fmt.Errorf("%w: source %q key %q", ErrInvalid, source, key)
@@ -104,12 +100,7 @@ func (v *View) cut(kind, source, key string) evidence.Cut {
 }
 
 func (v *View) lookup(kind, source, key string) (evidence.Ref, bool) {
-	c := v.cut(kind, source, key)
-	i, ok := slices.BinarySearchFunc(c.Refs, key, func(r evidence.Ref, k string) int { return strings.Compare(r.Key, k) })
-	if !ok {
-		return evidence.Ref{}, false
-	}
-	return c.Refs[i], true
+	return v.cut(kind, source, key).Lookup(key)
 }
 
 // Payload ignores reissues of identical bytes. Pin observes the full identity.
@@ -129,17 +120,12 @@ func (v *View) Payload(source, key string) ([]byte, bool) {
 	return b, true
 }
 func (v *View) Pin(source, key string) (evidence.Ref, bool) { return v.lookup(Version, source, key) }
-func (v *View) Complete(source string) bool                 { return v.cut(Coverage, source, "").Complete }
-func (v *View) Position(source string) string               { return v.cut(Cursor, source, "").Position }
+func (v *View) Complete(source string) bool                 { return v.cut(Coverage, source, "").Complete() }
+func (v *View) Position(source string) string               { return v.cut(Cursor, source, "").Position() }
 
 // Keys observes additions and retractions, independent of existing values.
 func (v *View) Keys(source string) []string {
-	c := v.cut(Membership, source, "")
-	out := make([]string, len(c.Refs))
-	for i, p := range c.Refs {
-		out[i] = p.Key
-	}
-	return out
+	return v.cut(Membership, source, "").Keys()
 }
 
 func field(f Fields, name string) ([]byte, bool) { b, ok := f[name]; return slices.Clone(b), ok }

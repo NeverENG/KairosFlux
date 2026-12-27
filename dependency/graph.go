@@ -61,6 +61,17 @@ func (g *Graph) Reads(id string) []Read {
 	return slices.Clone(g.nodes[i].Reads)
 }
 
+// Subscribers returns direct readers in evaluation order. Their downstream
+// consumers are scheduled only if the observed field actually changes.
+func (g *Graph) Subscribers(r Read) []string {
+	ids := g.subscribers[r]
+	out := make([]string, len(ids))
+	for j, i := range ids {
+		out[j] = g.rules[i].ID
+	}
+	return out
+}
+
 func prepare(in Input, rules []Rule) (*Graph, error) {
 	f, err := bind(in)
 	if err != nil {
@@ -150,6 +161,7 @@ func (g *Graph) seeds(f facts, emit func(Read)) error {
 	if err != nil {
 		return err
 	}
+	membership := map[string]bool{}
 	for _, c := range d.Changes {
 		p := c.Before
 		if p.Seq == 0 {
@@ -160,15 +172,18 @@ func (g *Graph) seeds(f facts, emit func(Read)) error {
 			emit(Read{Content, p.Source, p.Key})
 		}
 		if c.Before.Seq == 0 || c.After.Seq == 0 {
-			emit(Read{Membership, p.Source, ""})
+			membership[p.Source] = true
 		}
+	}
+	for source := range membership {
+		emit(Read{Membership, source, ""})
 	}
 	for id, c := range f.cuts {
 		old := g.facts.cuts[id]
-		if old.Complete != c.Complete {
+		if old.Complete() != c.Complete() {
 			emit(Read{Coverage, id, ""})
 		}
-		if old.Position != c.Position {
+		if old.Position() != c.Position() {
 			emit(Read{Cursor, id, ""})
 		}
 	}
