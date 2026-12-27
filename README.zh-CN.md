@@ -20,6 +20,8 @@
 
 [概念、身份与求证 KFP 010](docs/proposals/010-concept-identity-inquiry.md) · 从共同引用推断角色，通过 A2A 盲询复核不同标识空间中的身份映射。
 
+[语义体系与自主调查 KFP 011](docs/proposals/011-ontology-investigation.md) · 发现 Agent 能力，按证据缺口调查业务角色，并在来源修订后重新判断。
+
 **KairosFlux 是 QuantScore 研究员 Agent 与 QuantBrew 量化内核的时序数据和研究记忆层。** 它在本地持久化行情、版本化研究记录与回测证据，让研究过程可以按时点回看、按来源核对，而不是只存在 Agent 的聊天上下文里。默认形态是单机 Go 数据库（WAL + LSM）；分布式路径可选。
 
 | 系统 | 边界 |
