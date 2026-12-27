@@ -272,3 +272,56 @@ func TestDisjointFilesAndStreamingFallback(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestCursorResultLifetime(t *testing.T) {
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: wordIndex(), MaxCompactionSize: 40})
+	defer db.Close()
+	cursor := db.TrackTerms("words/1", "yes")
+	check := func(n int, reused bool) {
+		t.Helper()
+		rows, stats, err := cursor.Read(context.Background())
+		if err != nil || len(rows) != n || stats.ReusedResult != reused {
+			t.Fatal(rows, stats, err)
+		}
+		if n > 0 {
+			if string(rows[0].Key) != "k" || string(rows[0].Value) != "yes" {
+				t.Fatal("caller mutated cached result")
+			}
+			rows[0].Key[0] = 'a'
+			rows[0].Value[0] = 'z'
+		}
+	}
+	check(0, false)
+	check(0, true)
+	for _, word := range []string{"yes", "no", "yes"} {
+		if err := db.Put([]byte("k"), []byte(word)); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		if word == "yes" {
+			n = 1
+		}
+		check(n, false)
+		check(n, true)
+	}
+	db.Flush()
+	check(1, false)
+	check(1, true)
+	if err := db.Delete([]byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	check(0, false)
+	check(0, true)
+	db.Flush()
+	check(0, false)
+	if err := db.FlushToSSTable([]LogEntry{{Key: []byte("k"), Value: []byte("yes")}}); err != nil {
+		t.Fatal(err)
+	}
+	check(1, false)
+	check(1, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := cursor.Read(ctx); err != context.Canceled {
+		t.Fatal(err)
+	}
+}

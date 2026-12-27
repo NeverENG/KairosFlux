@@ -26,9 +26,10 @@ import (
 // 读顺序 active → dirty → SSTable；写入受字节级信用背压约束，超预算即阻塞等待 flush
 // 归还信用。后台两个协程分别负责 flush 与 compaction。
 type Engine struct {
-	active *SkipList
-	dirty  *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
-	mu     sync.RWMutex
+	termEpoch uint64 // protected by mu; increments on every projected overlay change
+	active    *SkipList
+	dirty     *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
+	mu        sync.RWMutex
 
 	// flushCh 与 compactCh 是纯信号：值不携带信息，故用 struct{}。缓冲 1 + 非阻塞发送
 	// 使重复触发被合并为一次待处理信号。
@@ -297,6 +298,7 @@ func (m *Engine) Put(key []byte, value []byte) error {
 	delta := m.active.insert(key, value)
 	if m.opts.Projection.enabled() {
 		m.active.record(key, sig)
+		m.termEpoch++
 	}
 
 	// 检查 active 表大小是否超过阈值，触发 flush
@@ -350,6 +352,7 @@ func (m *Engine) Delete(key []byte) error {
 	delta := m.active.insert(key, nil)
 	if m.opts.Projection.enabled() {
 		m.active.record(key, signature{})
+		m.termEpoch++
 	}
 
 	if m.active.size > m.maxSize {
@@ -413,6 +416,7 @@ func (m *Engine) Flush() {
 	m.mu.Lock()
 	freed := dirty.byteSize
 	m.dirty = nil
+	m.termEpoch++
 	m.mu.Unlock()
 
 	m.credits.Release(freed) // 归还信用，唤醒被背压阻塞的写

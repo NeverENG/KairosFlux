@@ -16,6 +16,7 @@ import (
 var ErrProjection = errors.New("storage: missing or incompatible term projection")
 
 type ProbeStats struct {
+	ReusedResult                                                                                 bool
 	MemoryRows, IndexBytes, BlocksRead, BlocksSkipped, ShadowBlocks, FallbackBlocks, RowsChecked int
 	AnchorBlocks, HiddenRows, ReusedTables                                                       int
 }
@@ -28,6 +29,7 @@ type termTable struct {
 }
 
 type probe struct {
+	view    termView
 	project Projection
 	buffer  *bufio.Reader
 	want    signature
@@ -142,6 +144,8 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 		return nil, p.stats, err
 	}
 	if prev != nil {
+		next.view = p.view
+		next.exact = copyResult(out)
 		*prev = next
 	}
 	return out, p.stats, nil
@@ -153,7 +157,11 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]b
 	m.fileMu.Lock()
 	defer m.fileMu.Unlock()
 	m.mu.RLock()
-	metas := m.sst.Metas()
+	p.view = termView{m.sst.snapshot.Load(), m.termEpoch}
+	var metas []*SSTableMeta
+	if p.view.tables != nil {
+		metas = *p.view.tables
+	}
 	mem := map[string][]byte{}
 	if m.opts.Projection.Anchor != nil {
 		p.memory = map[string][]byte{}

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"slices"
@@ -17,7 +18,16 @@ type TermCursor struct {
 	prev     termPrefix
 }
 
+// A new metadata publication changes the pointer, even for equal file counts.
+// The epoch also covers in-place overwrites and tombstones in memory.
+type termView struct {
+	tables *[]*SSTableMeta
+	epoch  uint64
+}
+
 type termPrefix struct {
+	view          termView
+	exact         []LogEntry
 	files         []*SSTableMeta
 	hits, anchors map[string][]byte
 }
@@ -31,6 +41,22 @@ func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
 	defer c.mu.Unlock()
 	if c.engine == nil {
 		return nil, ProbeStats{}, ErrProjection
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ProbeStats{}, err
+	}
+	if c.prev.exact != nil {
+		m := c.engine
+		m.mu.RLock()
+		current := termView{m.sst.snapshot.Load(), m.termEpoch}
+		m.mu.RUnlock()
+		if current == c.prev.view {
+			stats := ProbeStats{ReusedResult: true}
+			if current.tables != nil {
+				stats.ReusedTables = len(*current.tables)
+			}
+			return copyResult(c.prev.exact), stats, ctx.Err()
+		}
 	}
 	return c.engine.probeTerms(ctx, &c.prev, c.revision, c.terms...)
 }
@@ -75,4 +101,21 @@ func retain(rows map[string][]byte) map[string][]byte {
 		}
 	}
 	return maps.Clone(rows)
+}
+
+// An empty selection is also a reusable result. Nil means uncached.
+// Caller-visible slices must never alias the cached rows.
+func copyResult(rows []LogEntry) []LogEntry {
+	left := 1 << 20
+	for _, row := range rows {
+		left -= len(row.Key) + len(row.Value) + 64
+		if left < 0 {
+			return nil
+		}
+	}
+	out := make([]LogEntry, len(rows))
+	for i, row := range rows {
+		out[i] = LogEntry{Key: bytes.Clone(row.Key), Value: bytes.Clone(row.Value)}
+	}
+	return out
 }

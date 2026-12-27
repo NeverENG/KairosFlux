@@ -96,3 +96,51 @@ func TestAutomaticProjectionCompaction(t *testing.T) {
 		t.Fatal(err, rows, stats)
 	}
 }
+
+// A write after pinning and before verification must invalidate the next
+// read, even though the old result finishes after the new value commits.
+func TestCursorConcurrentPublication(t *testing.T) {
+	var pause atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	p := wordIndex()
+	p.Terms = func(_, v []byte, emit func(string)) error {
+		if pause.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+		}
+		emit(string(v))
+		return nil
+	}
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	key := []byte("k")
+	if err := db.Put(key, []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	cursor := db.TrackTerms(p.Revision, "before")
+	pause.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rows, _, err := cursor.Read(context.Background())
+		if err != nil || len(rows) != 1 {
+			t.Errorf("pinned read: %v %v", rows, err)
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("read did not reach verification")
+	}
+	err := db.Put(key, []byte("after"))
+	close(release)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, stats, err := cursor.Read(context.Background())
+	if err != nil || stats.ReusedResult || len(rows) != 0 {
+		t.Fatal(rows, stats, err)
+	}
+}
