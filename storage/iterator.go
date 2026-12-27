@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"sort"
 )
 
 // sstableIterator 顺序流式读取单个 SSTable 文件数据区的 (key,value)，key 升序。
@@ -37,6 +38,7 @@ type sstableIterator struct {
 	exhausted bool
 	dataEnd   int64 // 不含索引的数据区末端，老表使用文件大小
 	meta      *SSTableMeta
+	index     *blockIndex
 	key       []byte
 	value     []byte
 	err       error
@@ -73,33 +75,37 @@ func newSSTableIteratorFrom(ss *SSTable, meta *SSTableMeta, start []byte) (*ssta
 	if err != nil {
 		return nil, err
 	}
-	if len(start) == 0 {
-		return it, nil
+	if len(start) > 0 {
+		it.skipBlocks(start)
 	}
-	bi := ss.getBlockIndex(meta.Filepath)
-	if bi == nil || len(bi.entries) == 0 {
-		return it, nil
-	}
-	// 二分找第一个 lastKey >= start 的块：start 只可能落在该块或其后。
-	lo, hi := 0, len(bi.entries)-1
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if bytes.Compare(start, bi.entries[mid].LastKey) <= 0 {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	if bytes.Compare(start, bi.entries[lo].LastKey) > 0 {
-		// 越过最后一块的末键：该文件不含 >= start 的条目。
-		it.exhausted = true
-		return it, nil
-	}
-	// 从目标块开始读：句柄共享，禁止 Seek；直接设置读位置即可（构造后尚无字节被读）。
-	off := bi.entries[lo].BlockOffset
-	it.pos = off
-	it.rr.pos = off
 	return it, nil
+}
+
+// skipBlocks 只跳过末键小于目标的完整块。块内的余行由归并器过滤。
+// 已预读的缓冲区在跨块跳转后失效。引用原迭代器的文件，不能按路径重开。
+func (it *sstableIterator) skipBlocks(start []byte) {
+	if it.index == nil {
+		it.index = it.ss.getBlockIndex(it.path)
+	}
+	bi := it.index
+	if bi == nil || len(bi.entries) == 0 {
+		return
+	}
+	i := sort.Search(len(bi.entries), func(i int) bool { return bytes.Compare(bi.entries[i].LastKey, start) >= 0 })
+	if i == len(bi.entries) {
+		it.exhausted = true
+		return
+	}
+	off := bi.entries[i].BlockOffset
+	if off < 0 || off >= it.dataEnd || bi.dataEnd != it.dataEnd {
+		it.err = io.ErrUnexpectedEOF
+		return
+	}
+	if off <= it.pos {
+		return
+	}
+	it.pos, it.rr.pos = off, off
+	it.r.Reset(it.rr)
 }
 
 // newSSTableIterator 取得共享句柄引用并定位到数据区起点。
@@ -248,6 +254,11 @@ func newSliceIterator(entries []LogEntry) *sliceIterator {
 	return &sliceIterator{entries: entries, pos: -1}
 }
 
+func (it *sliceIterator) skipBefore(target []byte) {
+	rest := it.entries[it.pos+1:]
+	it.pos += sort.Search(len(rest), func(i int) bool { return bytes.Compare(rest[i].Key, target) >= 0 })
+}
+
 func (it *sliceIterator) Next() bool {
 	it.pos++
 	return it.pos < len(it.entries)
@@ -281,6 +292,16 @@ type rangeIterator struct {
 
 func newRangeIterator(src entryIterator, start, end []byte) *rangeIterator {
 	return &rangeIterator{src: src, start: start, end: end}
+}
+
+func (it *rangeIterator) skipBefore(target []byte) {
+	if len(it.end) > 0 && bytes.Compare(target, it.end) > 0 {
+		it.done = true
+		return
+	}
+	if table, ok := it.src.(*sstableIterator); ok {
+		table.skipBlocks(target)
+	}
 }
 
 func (it *rangeIterator) Next() bool {

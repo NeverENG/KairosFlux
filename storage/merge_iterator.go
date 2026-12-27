@@ -111,6 +111,30 @@ func (m *mergeIterator) advance(s *mergeSource) error {
 	return nil
 }
 
+// seek 只推进尚未达到目标的源，保留已经预取的其他堆顶候选。
+// 每个源的索引只做粗定位，最终仍逐键检查下界并沿用原先的新旧顺序。
+func (m *mergeIterator) seek(target []byte) error {
+	for len(m.h) > 0 && bytes.Compare(m.h[0].key, target) < 0 {
+		src := heap.Pop(&m.h).(*mergeSource)
+		if it, ok := src.it.(interface{ skipBefore([]byte) }); ok {
+			it.skipBefore(target)
+		}
+		for {
+			if err := m.pull(src); err != nil {
+				return err
+			}
+			if src.key == nil {
+				break
+			}
+			if bytes.Compare(src.key, target) >= 0 {
+				heap.Push(&m.h, src)
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // Next 输出下一个去重后的最小 key。返回 false 表示结束或出错（用 Err 区分）。
 func (m *mergeIterator) Next() bool {
 	if m.err != nil || m.h.Len() == 0 {

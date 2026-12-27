@@ -154,7 +154,7 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 //
 // fn 内若需在调用返回后继续持有 key/value，应自行拷贝。
 func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
-	if err := m.scanRange(start, end, fn, true); err != nil {
+	if err := m.scanRange(start, end, sequential(fn), true); err != nil {
 		slog.Error("scan failed", "error", err)
 	}
 }
@@ -163,10 +163,23 @@ func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
 // 结果，应在成功后发布，遇到读取错误须丢弃此前收到的前缀。
 // 回调主动停止视为成功，仅保证已消费的范围。
 func (m *Engine) ScanRangeChecked(start, end []byte, fn func(key, value []byte) bool) error {
+	return m.scanRange(start, end, sequential(fn), false)
+}
+
+type scanStep func(key, value []byte) (next []byte, more bool)
+
+func sequential(fn func([]byte, []byte) bool) scanStep {
+	return func(k, v []byte) ([]byte, bool) { return nil, fn(k, v) }
+}
+
+// ScanRangeSeek 固定一次视图，回调可给出下一条要读取的键下界。
+// nil 或不大于当前键的下界表示顺序继续，more=false 表示停止。
+// 跳过的区间不做完整性检查，遇错时调用方应丢弃已消费的前缀。
+func (m *Engine) ScanRangeSeek(start, end []byte, fn func(key, value []byte) (next []byte, more bool)) error {
 	return m.scanRange(start, end, fn, false)
 }
 
-func (m *Engine) scanRange(start, end []byte, fn func(key, value []byte) bool, bestEffort bool) error {
+func (m *Engine) scanRange(start, end []byte, fn scanStep, bestEffort bool) error {
 	sources, err := m.pinScan(start, end, bestEffort)
 	if err != nil || len(sources) == 0 {
 		return err
@@ -177,8 +190,17 @@ func (m *Engine) scanRange(start, end []byte, fn func(key, value []byte) bool, b
 		return err
 	}
 	for mi.Next() {
-		if mi.Value() != nil && !fn(mi.Key(), mi.Value()) {
+		if mi.Value() == nil {
+			continue
+		}
+		next, more := fn(mi.Key(), mi.Value())
+		if !more {
 			return nil
+		}
+		if len(next) > 0 {
+			if err := mi.seek(next); err != nil {
+				return err
+			}
 		}
 	}
 	return mi.Err()
