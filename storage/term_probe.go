@@ -133,6 +133,9 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 	if prev != nil {
 		next.view = p.view
 		next.exact = copyResult(out)
+		if next.exact != nil {
+			next.fence = p.fence()
+		}
 		*prev = next
 	}
 	return out, p.stats, nil

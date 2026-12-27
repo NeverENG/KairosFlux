@@ -28,6 +28,7 @@ import (
 // 归还信用。后台两个协程分别负责 flush 与 compaction。
 type Engine struct {
 	termPrefetch atomic.Bool
+	termChanges  *[termWindow]termChange
 	termEpoch    uint64 // protected by mu; increments on every projected overlay change
 	active       *SkipList
 	dirty        *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
@@ -344,7 +345,7 @@ func (m *Engine) Put(key []byte, value []byte) error {
 	delta := m.active.insert(key, value)
 	if m.opts.Projection.enabled() {
 		m.active.record(key, sig)
-		m.termEpoch++
+		m.recordTermChange(key, sig)
 	}
 
 	// 检查 active 表大小是否超过阈值，触发 flush
@@ -398,7 +399,7 @@ func (m *Engine) Delete(key []byte) error {
 	delta := m.active.insert(key, nil)
 	if m.opts.Projection.enabled() {
 		m.active.record(key, signature{})
-		m.termEpoch++
+		m.recordTermChange(key, signature{})
 	}
 
 	if m.active.size > m.maxSize {
@@ -462,7 +463,8 @@ func (m *Engine) Flush() {
 	m.mu.Lock()
 	freed := dirty.byteSize
 	m.dirty = nil
-	m.termEpoch++
+	// A reader may have pinned the new table before this overlay retired.
+	m.termEpoch += termWindow + 1
 	m.mu.Unlock()
 
 	m.credits.Release(freed) // 归还信用，唤醒被背压阻塞的写

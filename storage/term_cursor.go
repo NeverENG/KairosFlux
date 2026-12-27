@@ -29,6 +29,7 @@ type termView struct {
 }
 
 type termPrefix struct {
+	fence         *termFence
 	view          termView
 	exact         []LogEntry
 	over          int // Proven to exceed this positive limit in view. No partial rows.
@@ -104,9 +105,17 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) 
 	m := c.engine
 	m.mu.RLock()
 	current := termView{m.sst.snapshot.Load(), m.termEpoch}
+	ok := m.unchanged(prev, current)
 	m.mu.RUnlock()
-	if current != prev.view {
+	if !ok {
 		return nil, ProbeStats{}, nil
+	}
+	if current != prev.view && ctx.Err() == nil {
+		// Advance the watermark without copying immutable rows. A slow reader
+		// must never replace a newer verification published by another reader.
+		next := *prev
+		next.view = current
+		c.prev.CompareAndSwap(prev, &next)
 	}
 	stats := ProbeStats{ReusedResult: true}
 	if current.tables != nil {
