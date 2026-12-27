@@ -12,8 +12,10 @@ import (
 
 // One published version per key. Build SSTables outside the timed region.
 // This measures selection, not WAL throughput or the cost of snapshot capture.
-func BenchmarkSemanticMillion(b *testing.B) {
-	const count = 1_000_000
+func BenchmarkSemanticMillion(b *testing.B)    { benchmarkSelection(b, 1_000_000) }
+func BenchmarkSemanticTenMillion(b *testing.B) { benchmarkSelection(b, 10_000_000) }
+
+func benchmarkSelection(b *testing.B, count int) {
 	const batch = 16384
 	ctx := context.Background()
 	model := KV()
