@@ -28,15 +28,21 @@ type termTable struct {
 	index *blockIndex
 }
 
+// Projected writes own immutable key/value bytes. Pin only slice headers
+// and the signature decision, ordered dirty then active for last-write wins.
+type termRow struct {
+	key, value []byte
+	candidate  bool
+}
+
 type probe struct {
 	view    termView
 	project Projection
 	buffer  *bufio.Reader
 	want    signature
 	stats   ProbeStats
-	// Only possible hits survive each generation. Nil marks a memory shadow.
+	// Only possible hits survive each generation.
 	hits    map[string][]byte
-	memory  map[string][]byte
 	anchors map[string][]byte
 }
 
@@ -88,11 +94,11 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 			}
 		}
 	}
-	for k, v := range mem {
-		if v == nil {
-			delete(p.hits, k)
-		} else {
-			p.hits[k] = v
+	for _, row := range mem {
+		if row.candidate {
+			p.hits[string(row.key)] = row.value
+		} else if len(p.hits) != 0 {
+			delete(p.hits, string(row.key))
 		}
 	}
 	if project.Anchor != nil && len(p.hits) > 0 {
@@ -109,9 +115,9 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 		if next.hits != nil {
 			next.anchors = retain(p.anchors)
 		}
-		for k := range p.anchors {
-			if v, exists := p.memory[k]; exists {
-				p.anchors[k] = v
+		for _, row := range mem {
+			if _, exists := p.anchors[string(row.key)]; exists {
+				p.anchors[string(row.key)] = row.value
 			}
 		}
 	}
@@ -153,7 +159,7 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 
 // Capture memory and metadata together. File retirement is excluded only
 // until handles are pinned. Losing a sidecar afterwards is just a cache miss.
-func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]byte, error) {
+func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, error) {
 	m.mu.RLock()
 	// Compaction builds outside this lock. Publishing the replacement
 	// must wait for all readers of the old metadata to acquire file refs.
@@ -164,28 +170,29 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]b
 	if p.view.tables != nil {
 		metas = *p.view.tables
 	}
-	mem := map[string][]byte{}
-	if m.opts.Projection.Anchor != nil {
-		p.memory = map[string][]byte{}
+	var size int
+	for _, sl := range []*SkipList{m.dirty, m.active} {
+		if sl != nil {
+			size += sl.size
+		}
 	}
+	mem := make([]termRow, 0, size)
 	for _, sl := range []*SkipList{m.dirty, m.active} {
 		if sl == nil {
 			continue
 		}
 		for node := sl.head.Next[0]; node != nil; node = node.Next[0] {
-			k := string(node.Key)
-			sig := sl.terms[k]
-			if p.memory != nil {
-				p.memory[k] = node.Value
+			if len(mem)%256 == 0 {
+				if err := ctx.Err(); err != nil {
+					m.mu.RUnlock()
+					return nil, nil, err
+				}
 			}
-			p.stats.MemoryRows++
-			var v []byte
-			if sig.covers(p.want) {
-				v = node.Value
-			}
-			mem[k] = v
+			match := node.Value != nil && sl.terms[string(node.Key)].covers(p.want)
+			mem = append(mem, termRow{node.Key, node.Value, match})
 		}
 	}
+	p.stats.MemoryRows = len(mem)
 	m.mu.RUnlock()
 	var tables []termTable
 	for _, meta := range metas {
