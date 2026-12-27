@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +97,7 @@ func BenchmarkConcurrentRefresh(b *testing.B) {
 	}
 }
 
-// Exercise the skill directly, excluding HTTP and fixture construction.
+// Compare direct skill calls with repeated loopback requests. Exclude setup.
 // A rejected refresh must never return a partial snapshot receipt.
 func BenchmarkOversizedRefresh(b *testing.B) {
 	idx, err := semantic.KV().Index("profiles")
@@ -133,6 +135,51 @@ func BenchmarkOversizedRefresh(b *testing.B) {
 		}
 		return skill
 	}
+	b.Run("http", func(b *testing.B) {
+		skill := newSkill()
+		run := skill.Run
+		var rejected, opened atomic.Int64
+		skill.Run = func(ctx context.Context, input json.RawMessage) (any, error) {
+			reply, err := run(ctx, input)
+			if err == ErrTooManyRows && reply == nil {
+				rejected.Add(1)
+			}
+			return reply, err
+		}
+		h, err := a2a.NewHandler("http://localhost", "profiles", "test", skill)
+		if err != nil {
+			b.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		ctx := httptrace.WithClientTrace(b.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				if !info.Reused {
+					opened.Add(1)
+				}
+			},
+		})
+		delays := make([]time.Duration, b.N)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			start := time.Now()
+			got, err := Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles")
+			delays[i] = time.Since(start)
+			if got != nil || err == nil {
+				b.Fatal("unexpected receipt", got, err)
+			}
+		}
+		b.StopTimer()
+		if rejected.Load() != int64(b.N) {
+			b.Fatal("unexpected server rejection count", rejected.Load())
+		}
+		b.ReportMetric(float64(opened.Load()), "connections")
+		slices.Sort(delays)
+		for _, p := range []int{50, 95, 99} {
+			b.ReportMetric(float64(delays[(len(delays)*p+99)/100-1])/1e3, fmt.Sprintf("p%d-us", p))
+		}
+	})
 	for _, mode := range []string{"fresh", "repeat"} {
 		b.Run(mode, func(b *testing.B) {
 			skill := newSkill()

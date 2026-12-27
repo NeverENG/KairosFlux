@@ -73,8 +73,8 @@ func TestHTTPRefreshAndRetraction(t *testing.T) {
 	if _, err := skill.Run(ctx, raw); !errors.Is(err, ErrTooManyRows) {
 		t.Fatal(err)
 	}
-	if got, err := Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles"); err == nil || got != nil {
-		t.Fatal("oversized refresh returned a snapshot", got, err)
+	if got, err := Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles"); err != ErrTooManyRows || got != nil {
+		t.Fatal("expected a typed rejection without a snapshot", got, err)
 	}
 	if old, err := evidence.Open(ctx, archive, a.ID()); err != nil || old.ID() != a.ID() {
 		t.Fatal("lost published snapshot on overflow", err)

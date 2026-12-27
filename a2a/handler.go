@@ -17,13 +17,26 @@ import (
 )
 
 const (
-	CardPath  = "/.well-known/agent-card.json"
-	SendPath  = "/message:send"
-	mediaType = "application/a2a+json"
+	CardPath          = "/.well-known/agent-card.json"
+	SendPath          = "/message:send"
+	mediaType         = "application/a2a+json"
+	errorInfoType     = "type.googleapis.com/google.rpc.ErrorInfo"
+	resultLimitReason = "RESULT_LIMIT_EXCEEDED"
+	resultLimitDomain = "kairosflux"
 )
 
 // ErrInvalidInput distinguishes invalid skill arguments from private backend errors.
 var ErrInvalidInput = errors.New("invalid skill input")
+
+// ErrResultLimit means the configured skill cannot return a complete result.
+// Retrying the same selection on the same data will not fix it.
+var ErrResultLimit = errors.New("a2a: skill result exceeds limit")
+
+type errorInfo struct {
+	Type   string `json:"@type"`
+	Domain string `json:"domain"`
+	Reason string `json:"reason"`
+}
 
 // Skill accepts one JSON object and returns a JSON-encodable result.
 // Examples should document the skill-specific input fields.
@@ -161,6 +174,10 @@ func send(w http.ResponseWriter, r *http.Request, skills map[string]Skill) {
 		fail(w, http.StatusTooManyRequests, "", "skill busy")
 		return
 	}
+	if errors.Is(err, ErrResultLimit) {
+		fail(w, http.StatusUnprocessableEntity, resultLimitReason, "skill result exceeds limit")
+		return
+	}
 	if errors.Is(err, ErrInvalidInput) {
 		fail(w, 400, "", "invalid skill arguments; see agent card")
 		return
@@ -189,7 +206,11 @@ func fail(w http.ResponseWriter, code int, reason, detail string) {
 		if reason != "CONTENT_TYPE_NOT_SUPPORTED" {
 			status = "FAILED_PRECONDITION"
 		}
-		body["details"] = []any{map[string]string{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "domain": "a2a-protocol.org", "reason": reason}}
+		domain := "a2a-protocol.org"
+		if reason == resultLimitReason {
+			domain = resultLimitDomain
+		}
+		body["details"] = []errorInfo{{Type: errorInfoType, Domain: domain, Reason: reason}}
 	}
 	body["status"] = status
 	w.Header().Set("Content-Type", mediaType)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -25,7 +26,7 @@ type receipt struct {
 	Snapshot string `json:"snapshot"`
 }
 
-var ErrTooManyRows = errors.New("selection: row limit exceeded")
+var ErrTooManyRows = fmt.Errorf("selection: row limit exceeded: %w", a2a.ErrResultLimit)
 
 // Skill serializes publication for one watch. A cancelled or failed refresh
 // leaves the previous manifest available to the next invocation.
@@ -88,6 +89,9 @@ func Refresh(ctx context.Context, client *http.Client, url string, archive evide
 	}
 	var reply receipt
 	if err := a2a.Call(ctx, client, url, SkillID, request{scope}, &reply); err != nil {
+		if errors.Is(err, a2a.ErrResultLimit) {
+			return nil, ErrTooManyRows
+		}
 		return nil, err
 	}
 	s, err := evidence.Open(ctx, archive, reply.Snapshot)

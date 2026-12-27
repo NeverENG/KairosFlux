@@ -100,12 +100,22 @@ func exchange(client *http.Client, req *http.Request, expected string) ([]byte, 
 		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusTooManyRequests {
-		// Drain small overload responses so the transport can reuse the connection.
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, limit+1))
-		return nil, ErrBusy
-	}
 	if res.StatusCode != http.StatusOK {
+		// Consume bounded error bodies so repeated failures can reuse HTTP/1.1
+		// connections. Never surface arbitrary remote messages to the caller.
+		body := io.LimitReader(res.Body, limit+1)
+		if res.StatusCode == http.StatusUnprocessableEntity && req.Method == http.MethodPost {
+			raw, err := io.ReadAll(body)
+			typ, _, typeErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
+			if err == nil && len(raw) <= limit && typeErr == nil && typ == mediaType && isResultLimit(raw) {
+				return nil, ErrResultLimit
+			}
+		} else if res.StatusCode == http.StatusTooManyRequests || (res.ContentLength >= 0 && res.ContentLength <= limit) {
+			_, _ = io.Copy(io.Discard, body)
+		}
+		if res.StatusCode == http.StatusTooManyRequests {
+			return nil, ErrBusy
+		}
 		return nil, fmt.Errorf("a2a: HTTP status %d", res.StatusCode)
 	}
 	typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
@@ -121,4 +131,24 @@ func exchange(client *http.Client, req *http.Request, expected string) ([]byte, 
 		return nil, errors.New("a2a: response exceeds 64 KiB")
 	}
 	return raw, nil
+}
+
+// Only the KairosFlux reason distinguishes a result limit from an unrelated 422.
+func isResultLimit(raw []byte) bool {
+	var reply struct {
+		Error struct {
+			Code    int         `json:"code"`
+			Status  string      `json:"status"`
+			Details []errorInfo `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &reply) != nil || reply.Error.Code != http.StatusUnprocessableEntity || reply.Error.Status != "FAILED_PRECONDITION" {
+		return false
+	}
+	for _, info := range reply.Error.Details {
+		if info.Type == errorInfoType && info.Domain == resultLimitDomain && info.Reason == resultLimitReason {
+			return true
+		}
+	}
+	return false
 }
