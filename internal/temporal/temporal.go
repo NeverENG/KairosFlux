@@ -119,6 +119,29 @@ func VersionStorageKeyUpperBound(logical string) string {
 	return VersionStorageKey(logical, math.MaxUint64)
 }
 
+// VersionPageCeiling 给出逻辑区间 [lower, (logical,seq)] 的物理键上界。
+// 对于小于 logical 的键，只有它的真前缀可能在加上版本后缀后排到后面。
+// 找到最短的这类前缀，用分隔符首字节的后继同时覆盖它和可能倒序的子树。
+// lower <= logical，按字节比较以支持二进制键。
+func VersionPageCeiling(lower, logical string, seq uint64) string {
+	if lower > logical {
+		return ""
+	}
+	i := 0
+	for i < len(lower) && lower[i] == logical[i] {
+		i++
+	}
+	if i < len(lower) {
+		i++
+	} // 首个差异字节也必须包含，才能达到 lower。
+	for ; i < len(logical); i++ {
+		if logical[i] <= versionSep[0] {
+			return logical[:i] + string(versionSep[0]+1)
+		}
+	}
+	return VersionStorageKey(logical, seq)
+}
+
 // CurrentValue 是 :current 指针的内容：当前版本号 + 负载指纹。
 // 指纹用于对账：从版本集合重放出的最新负载指纹必须与指针一致。
 type CurrentValue struct {

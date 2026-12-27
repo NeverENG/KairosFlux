@@ -393,7 +393,7 @@ func (k *KVServer) ScanRaw(start, end []byte) []proto.ScanEntry {
 	return out
 }
 
-// ScanRawEach 在同一个存储视图上扫描，回调中借用的字节不能被修改或保留。
+// ScanRawEach 在同一个存储视图上按物理键字节序升序扫描，回调中借用的字节不能被修改或保留。
 // 若返回错误，调用者必须丢弃已经收到的前缀。
 func (k *KVServer) ScanRawEach(start, end []byte, visit func([]byte, []byte) bool) error {
 	return k.storage.ScanRangeChecked(start, end, visit)
