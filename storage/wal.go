@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // WAL 操作码
@@ -232,18 +233,19 @@ func (w *WAL) Rewrite(records []WALRecord) error {
 	}
 }
 
-// flushLoop 是文件的唯一写者：阻塞等到第一个请求后，非阻塞排空当前队列凑成一批，
+// flushLoop 是文件的唯一写者：先接收已就绪的请求，连续并发时再短暂合批，
 // 全部写入后只 fsync 一次，再把结果回传给整批。两个投递通道均无缓冲，
 // 每次回到 select 时所有已接收请求均已回复。关闭时尚未投递的请求由 closeCh 唤醒。
 func (w *WAL) flushLoop() {
 	defer close(w.done)
 	batch := make([]*walReq, 0, walMaxBatch)
+	var window commitWindow
+	defer window.stop()
 	writer := bufio.NewWriterSize(w.file, walBufferSize)
 	for {
 		select {
 		case first := <-w.reqCh:
-			batch = append(batch[:0], first)
-			w.drainInto(&batch)
+			batch = window.collect(w, batch, first)
 			w.commit(writer, batch)
 			clear(batch)
 		case rw := <-w.rewriteCh:
@@ -267,6 +269,50 @@ func (w *WAL) drainInto(batch *[]*walReq) {
 		case r := <-w.reqCh:
 			*batch = append(*batch, r)
 		default:
+			return
+		}
+	}
+}
+
+// A concurrent wave often arrives in two pieces, separated only by
+// goroutine scheduling. Use one short grace period after observing
+// contention. A singleton stream never arms a timer, and one quiet
+// batch forgets prior contention. Only the WAL writer owns this timer.
+type commitWindow struct{ timer *time.Timer }
+
+func (c *commitWindow) stop() {
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+}
+
+func (c *commitWindow) collect(w *WAL, prior []*walReq, first *walReq) []*walReq {
+	const minimum = 4
+	const grace = 150 * time.Microsecond
+	batch := append(prior[:0], first)
+	w.drainInto(&batch)
+	if len(batch) == walMaxBatch || (len(prior) < minimum && len(batch) < minimum) {
+		return batch
+	}
+	if c.timer == nil {
+		c.timer = time.NewTimer(grace)
+	} else {
+		c.timer.Reset(grace)
+	}
+	w.gather(&batch, c.timer.C)
+	return batch
+}
+
+// One deadline per busy group, never extended by a new arrival.
+// Closing cuts the wait short but all accepted requests still reach commit.
+func (w *WAL) gather(batch *[]*walReq, deadline <-chan time.Time) {
+	for len(*batch) < walMaxBatch {
+		select {
+		case r := <-w.reqCh:
+			*batch = append(*batch, r)
+		case <-deadline:
+			return
+		case <-w.closeCh:
 			return
 		}
 	}

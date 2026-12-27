@@ -47,6 +47,10 @@ func TestStandaloneDurableClose(t *testing.T) {
 			start(Command{Type: CommandPut, Key: fmt.Appendf(nil, "k%d", i), Value: []byte("w")})
 		}
 		synctest.Wait()
+		// Advance virtual time through the bounded group-commit timer.
+		// All calls must still be waiting for publication, as verified below.
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
 		n := 0
 		err = kv.wal.Replay(func(uint8, []byte, []byte) error { n++; return nil })
 		if err != nil || n != peers+2 || len(results) != 0 {
