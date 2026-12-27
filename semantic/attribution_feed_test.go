@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -64,6 +65,20 @@ func (r replayCase) interrupt(t *testing.T, in replayInputs) {
 func (r replayCase) resumeFeed(t *testing.T, a *kf.Engine, b attribution.Bindings, rules []dependency.Rule) {
 	ctx := t.Context()
 	f := attribution.Feed{Store: a, Name: "billing/payer"}
+	access, revoke := context.WithCancel(ctx)
+	defer revoke()
+	reader := f.Bind(access, b, rules...)
+	held, err := reader.Next(ctx, "reminders")
+	if err != nil || held == nil || held.Sequence() != 2 {
+		t.Fatal(held, err)
+	}
+	revoke()
+	if ok, err := held.Ack(ctx); ok || !errors.Is(err, context.Canceled) {
+		t.Fatal("ack after revocation", ok, err)
+	}
+	if d, err := reader.Next(ctx, "reminders"); d != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("read after revocation", d, err)
+	}
 	missing := b
 	missing.Studies = nil
 	if d, err := f.Next(ctx, "reminders", missing, rules...); err == nil || d != nil {
@@ -133,7 +148,27 @@ func raceCAS(t *testing.T, fn func() (bool, error)) {
 
 // One logical publication flips 48 decisions. Each independent consumer
 // must observe every edge in order, including the repeated checkpoint IDs.
-func BenchmarkAttributionFeed(b *testing.B) {
+func BenchmarkAttributionFeed(b *testing.B)       { benchmarkAttributionFeed(b, false, false) }
+func BenchmarkAttributionSharedFeed(b *testing.B) { benchmarkAttributionFeed(b, true, false) }
+
+// Sequentially reissued receipts have distinct proofs and checkpoints.
+// Each change affects only payer/0. Identical transitions cannot recur.
+func BenchmarkAttributionReissueFeed(b *testing.B)       { benchmarkAttributionFeed(b, false, true) }
+func BenchmarkAttributionSharedReissueFeed(b *testing.B) { benchmarkAttributionFeed(b, true, true) }
+
+type countedJournal struct {
+	*kf.Engine
+	reads atomic.Int64
+}
+
+func (a *countedJournal) GetVersion(k string, seq uint64) (evidence.Version, bool, error) {
+	if strings.HasPrefix(k, "kf:attribution:v1:") {
+		a.reads.Add(1)
+	}
+	return a.Engine.GetVersion(k, seq)
+}
+
+func benchmarkAttributionFeed(b *testing.B, shared, reissue bool) {
 	r := replayCase{Dir: b.TempDir()}
 	in := r.publish(b)
 	ctx := b.Context()
@@ -142,18 +177,66 @@ func BenchmarkAttributionFeed(b *testing.B) {
 	rules := replayRules(&calls)
 	f := attribution.Feed{Store: in.archive.(*kf.Engine), Name: "billing/payer"}
 	const waves = 16
-	for i := range waves {
-		id := r.Paid
-		if i%2 != 0 {
-			id = r.Pending
-		}
-		tr, err := attribution.Restore(ctx, in.archive, id, binding, rules...)
+	var proofs [waves]string
+	if reissue {
+		tr, err := attribution.Restore(ctx, in.archive, r.Paid, binding, rules...)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if ok, err := f.Publish(ctx, uint64(i), tr); !ok || err != nil {
+		events, err := evidence.Open(ctx, in.pins, r.Reissued)
+		if err != nil {
 			b.Fatal(err)
 		}
+		for i := range waves {
+			if i > 0 {
+				seq := uint64(i + 2)
+				data := []byte("paid")
+				n, ok, err := in.pins.PutVersionedIf("txn/1", seq-1, data, int64(seq), "payments", 1)
+				if err != nil || !ok || n != seq {
+					b.Fatal(n, ok, err)
+				}
+				src := evidence.Source{Reader: in.pins, Cut: evidence.Cut{Name: "payments", Position: fmt.Sprint(seq + 1), Refs: []evidence.Ref{evidence.Pin("txn/1", seq, data)}}}
+				events, err = events.Advance(ctx, in.pins, src)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			tr, _, err = tr.Refresh(ctx, tr.Ontology(), events)
+			if err != nil {
+				b.Fatal(err)
+			}
+			decision, err := tr.Explain("payer/0")
+			if err != nil || decision.Proof == "" || slices.Contains(proofs[:i], decision.Proof) {
+				b.Fatal(decision, err)
+			}
+			proofs[i] = decision.Proof
+			if ok, err := f.Publish(ctx, uint64(i), tr); !ok || err != nil {
+				b.Fatal(err)
+			}
+		}
+		calls = 0
+	} else {
+		for i := range waves {
+			id := r.Paid
+			if i%2 != 0 {
+				id = r.Pending
+			}
+			tr, err := attribution.Restore(ctx, in.archive, id, binding, rules...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if ok, err := f.Publish(ctx, uint64(i), tr); !ok || err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	journal := &countedJournal{Engine: in.archive.(*kf.Engine)}
+	f.Store = journal
+	next := func(ctx context.Context, name string) (*attribution.Delivery, error) {
+		return f.Next(ctx, name, binding, rules...)
+	}
+	if shared {
+		next = f.Bind(ctx, binding, rules...).Next
 	}
 	for _, n := range []int{1, 8, 32} {
 		b.Run(fmt.Sprintf("consumers=%d", n), func(b *testing.B) {
@@ -169,8 +252,18 @@ func BenchmarkAttributionFeed(b *testing.B) {
 					<-start
 					for i := range waves {
 						begin := time.Now()
-						d, err := f.Next(ctx, name, binding, rules...)
-						if err != nil || d == nil || d.Sequence() != uint64(i+1) || len(d.Changed) != 48 || len(d.Withdrawn) != 48*(i%2) {
+						d, err := next(ctx, name)
+						if err != nil || d == nil || d.Sequence() != uint64(i+1) {
+							b.Error(name, i, err)
+							return
+						}
+						if reissue {
+							proof, _ := d.Tracker.Graph().Get("payer/0", "proof")
+							if string(proof) != proofs[i] || len(d.Withdrawn) != 0 || (i == 0 && len(d.Changed) != 48) || (i > 0 && (len(d.Changed) != 1 || d.Changed[0] != "payer/0")) {
+								b.Error(name, i, "incorrect reissue")
+								return
+							}
+						} else if len(d.Changed) != 48 || len(d.Withdrawn) != 48*(i%2) {
 							b.Error(name, i, err)
 							return
 						}
@@ -182,10 +275,12 @@ func BenchmarkAttributionFeed(b *testing.B) {
 					}
 				})
 			}
+			journal.reads.Store(0)
 			b.ResetTimer()
 			close(start)
 			wg.Wait()
 			b.StopTimer()
+			b.ReportMetric(float64(journal.reads.Load()), "manifests")
 			slices.Sort(lat)
 			for _, p := range []int{50, 95, 99} {
 				b.ReportMetric(float64(lat[(len(lat)*p-1)/100])/1e6, fmt.Sprintf("p%d-ms", p))
