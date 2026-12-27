@@ -11,22 +11,17 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 	"unicode/utf8"
 
+	"github.com/ChronoBrew/KairosFlux/internal/immutable"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
-type Version = temporal.Version
-type Reader interface {
-	GetVersion(string, uint64) (Version, bool, error)
-}
+type Version = immutable.Version
+type Reader = immutable.Reader
 
 // Archive is a trusted local version store. Reserve kf:evidence:v1: for this package.
-type Archive interface {
-	Reader
-	PutVersionedIf(string, uint64, []byte, int64, string, uint32) (uint64, bool, error)
-}
+type Archive = immutable.Archive
 
 type Ref struct {
 	Key         string
@@ -96,7 +91,7 @@ func (s *Snapshot) Resolve(r Ref) ([]byte, error) {
 
 var (
 	ErrInvalid  = errors.New("evidence: invalid manifest")
-	ErrEvidence = errors.New("evidence: unavailable or mismatched record")
+	ErrEvidence = immutable.ErrEvidence
 )
 
 func valid(s string) bool { return s != "" && utf8.ValidString(s) }
@@ -129,32 +124,6 @@ const (
 	block = "kf:evidence:v1:block:"
 	root  = "kf:evidence:v1:manifest:"
 )
-
-func read(reader Reader, key string, seq uint64, hash string) ([]byte, error) {
-	v, ok, err := reader.GetVersion(key, seq)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrEvidence, err)
-	}
-	if !ok || v.LogicalKey != key || v.Seq != seq || v.PayloadHash() != hash || v.PersistedHash != "" && v.PersistedHash != hash {
-		return nil, ErrEvidence
-	}
-	return bytes.Clone(v.Payload), nil
-}
-
-func put(a Archive, key, hash string, data []byte) error {
-	seq, created, err := a.PutVersionedIf(key, 0, data, time.Now().UnixNano(), "evidence", 1)
-	if err != nil {
-		return err
-	}
-	if created && seq != 1 {
-		return ErrEvidence
-	}
-	if created {
-		return nil
-	}
-	_, err = read(a, key, 1, hash)
-	return err
-}
 
 // Capture verifies every named revision, including duplicates of known content.
 // Only the final manifest publishes a cut. Retry is safe after partial writes.
@@ -227,7 +196,7 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 				if readers[c.Name] == nil {
 					return nil, ErrEvidence
 				}
-				data, err = read(readers[c.Name], r.Key, r.Seq, r.PayloadHash)
+				data, err = immutable.Read(readers[c.Name], r.Key, r.Seq, r.PayloadHash)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("source %q key %q seq %d: %w", c.Name, r.Key, r.Seq, err)
@@ -235,7 +204,7 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 			if _, ok := s.blocks[r.PayloadHash]; ok {
 				continue
 			}
-			if err := put(a, block+r.PayloadHash, r.PayloadHash, data); err != nil {
+			if err := immutable.Put(a, block+r.PayloadHash, r.PayloadHash, data, "evidence"); err != nil {
 				return nil, err
 			}
 			s.blocks[r.PayloadHash] = data
@@ -244,7 +213,7 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := put(a, root+s.id, s.id, raw); err != nil {
+	if err := immutable.Put(a, root+s.id, s.id, raw, "evidence"); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -258,7 +227,7 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := read(a, root+id, 1, id)
+	raw, err := immutable.Read(a, root+id, 1, id)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +247,7 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 			if _, ok := s.blocks[r.PayloadHash]; ok {
 				continue
 			}
-			data, err := read(a, block+r.PayloadHash, 1, r.PayloadHash)
+			data, err := immutable.Read(a, block+r.PayloadHash, 1, r.PayloadHash)
 			if err != nil {
 				return nil, fmt.Errorf("block %s: %w", r.PayloadHash, err)
 			}
