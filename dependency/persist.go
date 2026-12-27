@@ -118,7 +118,7 @@ func Restore(ctx context.Context, a evidence.Reader, id string, in Input, rules 
 			if !g.validRead(i, r) || j > 0 && compare(n.Reads[j-1], r) >= 0 {
 				return nil, ErrInvalid
 			}
-			g.subscribers[r] = append(g.subscribers[r], i)
+			g.subscribers.add(r, i)
 		}
 	}
 	return g, nil

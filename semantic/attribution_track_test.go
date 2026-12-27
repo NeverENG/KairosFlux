@@ -135,6 +135,7 @@ func (f subscriptions) track(t testing.TB) *attribution.Tracker {
 
 func TestAttributionWithdrawal(t *testing.T) {
 	f := newSubscriptions(t)
+	t.Run("follow the current payer", f.followPayer)
 	ctx := t.Context()
 	initial := f.track(t)
 	if _, err := attribution.Track(ctx, f.paid, f.verified, map[string]attribution.Query{"invalid": {Key: "m:M0"}}); err != profile.ErrInvalidInput {
@@ -269,6 +270,75 @@ func TestAttributionWithdrawal(t *testing.T) {
 	if next, _, err := initial.Refresh(ctx, semantic.Ontology{}, nil); next != nil || err != semantic.ErrCutMismatch {
 		t.Fatal("accepted invalid ontology")
 	}
+}
+
+// The payment still exists after a reassignment. A presence-only consumer
+// can reuse its answer, but the proof subscription must follow the new payer.
+func (f subscriptions) followPayer(t *testing.T) {
+	ctx := t.Context()
+	aliases := []string{"payer/0", "payer/1"}
+	queries := map[string]attribution.Query{}
+	for _, id := range aliases {
+		queries[id] = f.queries[id]
+	}
+	selectPaid := dependency.Rule{ID: "payment", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+		for _, id := range aliases {
+			value, _ := v.Projected(id, "value")
+			if string(value) == string(profile.True) {
+				proof, _ := v.Projected(id, "proof")
+				return dependency.Fields{"exists": []byte("yes"), "proof": proof}, nil
+			}
+		}
+		return nil, nil
+	}}
+	presence := dependency.Rule{ID: "presence", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+		if _, ok := v.Get("payment", "exists"); ok {
+			return dependency.Fields{"show": []byte("yes")}, nil
+		}
+		return nil, nil
+	}}
+	original, err := attribution.Track(ctx, f.paid, f.verified, queries, selectPaid, presence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(tr *attribution.Tracker, want string) {
+		t.Helper()
+		for _, id := range aliases {
+			readers := tr.Graph().Subscribers(dependency.Read{Kind: dependency.Projected, Source: id, Key: "proof"})
+			if id == want {
+				if !slices.Equal(readers, []string{"payment"}) {
+					t.Fatal("missing reader", id, readers)
+				}
+				decision, err := tr.Explain(id)
+				stored, ok := tr.Graph().Get("payment", "proof")
+				if err != nil || !ok || string(stored) != decision.Proof {
+					t.Fatal("stale proof", id, err)
+				}
+			} else if len(readers) != 0 {
+				t.Fatal("obsolete subscription", id)
+			}
+		}
+		if _, show := tr.Graph().Get("presence", "show"); show != (want != "") {
+			t.Fatal("stale presence")
+		}
+	}
+	check(original, aliases[0])
+	moved, r, err := original.Refresh(ctx, f.rebound, nil)
+	if err != nil || len(r.Dependencies.Steps) != 1 || !slices.Equal(r.Dependencies.Steps[0].Changed, []string{"proof"}) {
+		t.Fatal("reassignment", err, r.Dependencies)
+	}
+	check(moved, aliases[1])
+	reissued, r, err := moved.Refresh(ctx, f.rebound, f.reissued)
+	if err != nil || len(r.Dependencies.Steps) != 1 {
+		t.Fatal("new receipt", err)
+	}
+	check(reissued, aliases[1])
+	blocked, r, err := reissued.Refresh(ctx, f.pending, nil)
+	if err != nil || len(r.Dependencies.Steps) != 2 {
+		t.Fatal("pending", err)
+	}
+	check(blocked, "")
+	check(original, aliases[0])
 }
 
 func BenchmarkAttributionRefresh(b *testing.B) {

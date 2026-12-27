@@ -30,7 +30,7 @@ type Graph struct {
 	rules       []Rule
 	order       map[string]int
 	nodes       nodePages
-	subscribers map[Read][]int
+	subscribers subscriberIndex
 }
 
 type Step struct {
@@ -64,7 +64,7 @@ func (g *Graph) Reads(id string) []Read {
 // Subscribers returns direct readers in evaluation order. Their downstream
 // consumers are scheduled only if the observed field actually changes.
 func (g *Graph) Subscribers(r Read) []string {
-	ids := g.subscribers[r]
+	ids := g.subscribers.readers(r)
 	out := make([]string, len(ids))
 	for j, i := range ids {
 		out[j] = g.rules[i].ID
@@ -77,7 +77,7 @@ func prepare(in Input, rules []Rule) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Graph{facts: f, rules: slices.Clone(rules), order: map[string]int{}, nodes: newNodePages(len(rules)), subscribers: map[Read][]int{}}
+	g := &Graph{facts: f, rules: slices.Clone(rules), order: map[string]int{}, nodes: newNodePages(len(rules)), subscribers: newSubscribers(len(rules))}
 	for i, r := range rules {
 		_, duplicate := g.order[r.ID]
 		if duplicate || !valid(r.ID) || !valid(r.Revision) || r.Eval == nil {
@@ -100,7 +100,7 @@ func Build(ctx context.Context, in Input, rules ...Rule) (*Graph, error) {
 		}
 		g.nodes.set(i, n)
 		for _, r := range n.Reads {
-			g.subscribers[r] = append(g.subscribers[r], i)
+			g.subscribers.add(r, i)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -235,7 +235,7 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 	var q queue
 	pending := map[int]map[Read]bool{}
 	emit := func(r Read) {
-		for _, i := range g.subscribers[r] {
+		for _, i := range g.subscribers.readers(r) {
 			if pending[i] == nil {
 				pending[i] = map[Read]bool{}
 				heap.Push(&q, i)
@@ -253,7 +253,7 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 	// The queue pops in topological order. New work can only follow the
 	// current rule, so after leaving a page we will never write it again.
 	writable := -1
-	rewired := false
+	var edits edgeChanges
 	for len(q) > 0 {
 		i := heap.Pop(&q).(int)
 		n, err := next.evaluate(ctx, i)
@@ -268,11 +268,10 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 		}
 		next.nodes.set(i, n)
 		if !slices.Equal(n.Reads, old.Reads) {
-			if !rewired {
-				next.subscribers = maps.Clone(g.subscribers)
-				rewired = true
+			if edits == nil {
+				edits = make(edgeChanges)
 			}
-			next.rewire(i, old.Reads, n.Reads)
+			edits.record(i, old.Reads, n.Reads)
 		}
 		id := g.rules[i].ID
 		step := Step{Rule: id, Causes: slices.SortedFunc(maps.Keys(pending[i]), compare), Changed: changed(old.Values, n.Values)}
@@ -282,32 +281,17 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 			emit(Read{Output, id, k})
 		}
 	}
+	// The current wave uses the previous graph's subscribers. Publish
+	// dynamic dependencies only after all evaluations have succeeded.
+	if len(edits) > 0 {
+		updated, err := g.subscribers.revise(ctx, edits)
+		if err != nil {
+			return nil, Report{}, err
+		}
+		next.subscribers = updated
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, Report{}, err
 	}
 	return &next, report, nil
-}
-
-func (g *Graph) rewire(i int, old, now []Read) {
-	for _, r := range old {
-		if _, keep := slices.BinarySearchFunc(now, r, compare); keep {
-			continue
-		}
-		ids := slices.Clone(g.subscribers[r])
-		j, _ := slices.BinarySearch(ids, i)
-		ids = slices.Delete(ids, j, j+1)
-		if len(ids) == 0 {
-			delete(g.subscribers, r)
-		} else {
-			g.subscribers[r] = ids
-		}
-	}
-	for _, r := range now {
-		if _, keep := slices.BinarySearchFunc(old, r, compare); keep {
-			continue
-		}
-		ids := slices.Clone(g.subscribers[r])
-		j, _ := slices.BinarySearch(ids, i)
-		g.subscribers[r] = slices.Insert(ids, j, i)
-	}
 }
