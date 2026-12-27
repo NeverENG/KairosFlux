@@ -16,19 +16,21 @@ import (
 	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
-func BenchmarkPressureMillion(b *testing.B)    { benchmarkPressure(b, 1_000_000) }
-func BenchmarkPressureTenMillion(b *testing.B) { benchmarkPressure(b, 10_000_000) }
+func BenchmarkPressureMillion(b *testing.B)    { benchmarkPressure(b, 1_000_000, 16) }
+func BenchmarkPressureTenMillion(b *testing.B) { benchmarkPressure(b, 10_000_000, 16) }
 
 // A few writes after a bulk load should not have to rewrite the whole
 // dataset. Check both the current answer and every prior archived cut.
-func benchmarkPressure(b *testing.B, count int) {
+func BenchmarkPressureExtendedTenMillion(b *testing.B) { benchmarkPressure(b, 10_000_000, 64) }
+
+func benchmarkPressure(b *testing.B, count, revisions int) {
 	if b.N != 1 {
 		b.Fatal("use -benchtime=1x")
 	}
 	b.StopTimer()
 	b.ReportMetric(0, "ns/op")
 	const agents = 8
-	const revisions = 16
+	finalSeq := uint64(1 + revisions/agents)
 	f := startProfilesWithBudget(b, count, 1024)
 	type cut struct {
 		seq uint64
@@ -192,10 +194,10 @@ func benchmarkPressure(b *testing.B, count int) {
 			b.Fatal(err)
 		}
 		src, _, err := w.Read(b.Context(), "reopen")
-		if err != nil || len(src.Cut.Refs) != 1 || src.Cut.Refs[0].Seq != 3 || src.Cut.Refs[0].Key != u.key {
+		if err != nil || len(src.Cut.Refs) != 1 || src.Cut.Refs[0].Seq != finalSeq || src.Cut.Refs[0].Key != u.key {
 			b.Fatal(u.key, src.Cut, err)
 		}
-		for seq := uint64(1); seq <= 3; seq++ {
+		for seq := uint64(1); seq <= finalSeq; seq++ {
 			v, ok, err := db.GetVersion(u.key, seq)
 			if err != nil || !ok || string(v.Payload) != payload(u, seq) {
 				b.Fatal(u.key, seq, err)
@@ -208,5 +210,5 @@ func benchmarkPressure(b *testing.B, count int) {
 		b.Logf("%s n=%d p50=%.3f p95=%.3f p99=%.3f ms", name, len(samples), q(50), q(95), q(99))
 	}
 	b.ReportMetric(float64(agents*revisions)/elapsed.Seconds(), "http/s")
-	b.Logf("checked=%d http/s=%.2f bytes/http=%d", agents*(revisions+1), float64(agents*revisions)/elapsed.Seconds(), allocated/(agents*revisions))
+	b.Logf("checked=%d http/s=%.2f bytes/http=%d", agents*(revisions+1), float64(agents*revisions)/elapsed.Seconds(), allocated/uint64(agents*revisions))
 }
