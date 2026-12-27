@@ -4,6 +4,8 @@
 
 [A2A quick start (Chinese)](docs/zh-CN/a2a.md) · Discover the local read-only adapter and query factor evidence over synchronous HTTP+JSON.
 
+[General-purpose kernel proposal (Chinese)](docs/proposals/003-evidence-and-profiles.md) · Events, relations, evidence and reproducible profiles over a versioned LSM.
+
 **KairosFlux is the time-series and research-memory layer for the QuantScore researcher agent and the QuantBrew quantitative engine.** It durably stores market data, versioned research records, and backtest evidence so a researcher can inspect what was known at a past point in time, with attributable writes instead of memory living only in an agent chat. The default is a standalone Go database (WAL + LSM); distributed paths are optional.
 
 | System | Responsibility |

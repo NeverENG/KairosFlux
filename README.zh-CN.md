@@ -4,6 +4,8 @@
 
 [A2A 快速体验](docs/zh-CN/a2a.md) · 通过独立的只读适配器查询因子实验，支持 Agent Card 与同步结构化消息。
 
+[通用内核设计 KFP 003](docs/proposals/003-evidence-and-profiles.md) · 事件、关系、画像与证据如何在版本化 LSM 上协作。
+
 **KairosFlux 是 QuantScore 研究员 Agent 与 QuantBrew 量化内核的时序数据和研究记忆层。** 它在本地持久化行情、版本化研究记录与回测证据，让研究过程可以按时点回看、按来源核对，而不是只存在 Agent 的聊天上下文里。默认形态是单机 Go 数据库（WAL + LSM）；分布式路径可选。
 
 | 系统 | 边界 |
