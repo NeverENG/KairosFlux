@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,12 +124,24 @@ var (
 )
 
 func valid(s string) bool { return s != "" && utf8.ValidString(s) }
+
+// Every pin carries a canonical lowercase digest. Validate its spelling
+// without materializing a decoded buffer and two more hex copies.
+var lowerHex = [256]bool{
+	'0': true, '1': true, '2': true, '3': true, '4': true, '5': true, '6': true, '7': true,
+	'8': true, '9': true, 'a': true, 'b': true, 'c': true, 'd': true, 'e': true, 'f': true,
+}
+
 func digest(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	b, err := hex.DecodeString(s)
-	return err == nil && hex.EncodeToString(b) == s
+	for i := 0; i < len(s); i++ {
+		if !lowerHex[s[i]] {
+			return false
+		}
+	}
+	return true
 }
 
 func (m manifest) validate() error {
@@ -269,7 +280,7 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{id: id, blocks: make(map[string][]byte)}
+	s := &Snapshot{id: id}
 	if json.Unmarshal(raw, &s.m) != nil || s.m.validate() != nil {
 		return nil, ErrInvalid
 	}
@@ -277,6 +288,8 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 	if err != nil || !bytes.Equal(canonical, raw) {
 		return nil, ErrInvalid
 	}
+	// Large cuts can have identical payloads. Bound the initial reserve.
+	s.blocks = make(map[string][]byte, min(512, len(s.m.Cuts[0].Refs)))
 	for _, c := range s.m.Cuts {
 		for _, r := range c.Refs {
 			if err := ctx.Err(); err != nil {
