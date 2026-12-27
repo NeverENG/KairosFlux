@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -24,6 +25,10 @@ func (bi *blockIndex) blockExtent(i int) (int64, int64) {
 // 错误路径同样——句柄生命周期下沉到 fdCache 的引用计数，正是 #52 的修复点。
 func (ss *SSTable) openRef(path string) (*os.File, error) {
 	ss.fdMu.RLock()
+	if ss.fdClosed {
+		ss.fdMu.RUnlock()
+		return nil, os.ErrClosed
+	}
 	e, ok := ss.fdCache[path]
 	if ok && !e.removed {
 		atomic.AddInt32(&e.refs, 1) // 快路径只持 RLock：refs 必须是原子（见 fdEntry 注释）
@@ -38,9 +43,14 @@ func (ss *SSTable) openRef(path string) (*os.File, error) {
 	}
 	ss.fdMu.Lock()
 	defer ss.fdMu.Unlock()
-	if e, ok := ss.fdCache[path]; ok { // 双检：并发者可能已填入
-		if e.removed {
-			f.Close() // 打开期间文件被删：与 os.Open 的 ENOENT 行为一致
+	if ss.fdClosed {
+		f.Close()
+		return nil, os.ErrClosed
+	}
+	if e, ok := ss.fdCache[path]; ok {
+		// Another opener won while we were outside the lock.
+		f.Close()
+		if e.removed { // 打开期间文件被删：与 os.Open 的 ENOENT 行为一致
 			return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
 		}
 		atomic.AddInt32(&e.refs, 1)
@@ -72,17 +82,37 @@ func (ss *SSTable) closeRef(path string) {
 // 句柄时的行为等价。
 func (ss *SSTable) closeFile(path string) {
 	ss.fdMu.Lock()
-	e, ok := ss.fdCache[path]
-	if !ok {
-		ss.fdMu.Unlock()
-		return
+	defer ss.fdMu.Unlock()
+	_ = ss.retireFileLocked(path)
+}
+
+// The last pin owns the eventual close in both retirement paths.
+func (ss *SSTable) retireFileLocked(path string) error {
+	e := ss.fdCache[path]
+	if e == nil {
+		return nil
 	}
 	e.removed = true
-	if atomic.LoadInt32(&e.refs) == 0 {
-		delete(ss.fdCache, path)
-		e.f.Close()
+	if atomic.LoadInt32(&e.refs) != 0 {
+		return nil
 	}
-	ss.fdMu.Unlock()
+	delete(ss.fdCache, path)
+	return e.f.Close()
+}
+
+// closeFiles seals the cache before releasing idle handles. It never
+// waits for a reader (including one calling Close from a scan callback).
+func (ss *SSTable) closeFiles() error {
+	ss.fdMu.Lock()
+	defer ss.fdMu.Unlock()
+	ss.fdClosed = true
+	var result error
+	for path := range ss.fdCache {
+		if err := ss.retireFileLocked(path); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
 }
 
 func (ss *SSTable) ReadAllFromSSTable(filepath string) ([]*LogEntry, error) {

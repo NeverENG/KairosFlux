@@ -56,9 +56,11 @@ type Engine struct {
 	// fileMu 串行化一切「删除 SSTable 文件」的动作：compaction 与保留期回收。
 	// 二者若交错，compaction 正在读的源文件可能被回收删除——POSIX 下已打开的 fd 仍可读，
 	// 于是那批已回收的数据会被写进合并输出文件，即「已回收的数据复活」。
-	fileMu  sync.Mutex
-	flushMu sync.Mutex
-	workers sync.WaitGroup
+	fileMu    sync.Mutex
+	flushMu   sync.Mutex
+	workers   sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // SkipNode 跳表节点
@@ -78,7 +80,8 @@ func NewEngine(opts Options) *Engine {
 		opts:          opts,
 	}
 	// 注册未 flush 字节数仪表，供周期性指标快照实时读取。
-	metrics.SetMemTableGauges(mt.InflightBytes, opts.MaxInflightBytes)
+	// The metrics callback must not retain the entire last opened database.
+	metrics.SetMemTableGauges(mt.credits.Used, opts.MaxInflightBytes)
 
 	mt.workers.Go(mt.FlushWorker)
 	mt.workers.Go(mt.ListenCompactCh)
@@ -413,11 +416,15 @@ func (m *Engine) Delete(key []byte) error {
 	return nil
 }
 
-// delete 从跳表中删除节点，返回是否成功删除
+// Close stops background workers and retires cached SSTable descriptors.
+// A pinned reader retains its handle until the last matching closeRef.
 func (m *Engine) Close() error {
-	close(m.stopCh)
-	m.workers.Wait()
-	return nil
+	m.closeOnce.Do(func() {
+		close(m.stopCh)
+		m.workers.Wait()
+		m.closeErr = m.sst.closeFiles()
+	})
+	return m.closeErr
 }
 
 func (m *Engine) StartFlush() {

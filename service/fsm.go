@@ -207,13 +207,14 @@ func (k *KVServer) Checkpoint() {
 
 // Close 优雅停机：停止存储后台协程并关闭 standalone WAL（raft 模式 wal 为 nil）。
 func (k *KVServer) Close() error {
+	var err error
 	if k.storage != nil {
-		_ = k.storage.Close()
+		err = k.storage.Close()
 	}
 	if k.wal != nil {
-		return k.wal.Close()
+		err = errors.Join(err, k.wal.Close())
 	}
-	return nil
+	return err
 }
 
 // Apply 应用日志到存储

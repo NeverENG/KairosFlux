@@ -80,8 +80,9 @@ type SSTable struct {
 	// 旧行为等价。扫描/归并自身不再 open 新句柄，进程句柄峰值由表数界定而非
 	// 表数×并发扫描数（100w 档 2963 表 × 8 并发曾冲破 macOS kern.maxfilesperproc
 	// 上限 10240 而 EMFILE，#52）。
-	fdCache map[string]*fdEntry
-	fdMu    sync.RWMutex
+	fdCache  map[string]*fdEntry
+	fdClosed bool // protected by fdMu, prevents late opens from repopulating the cache
+	fdMu     sync.RWMutex
 
 	// blocks 缓存已读取的数据块，使热数据点查不再触达磁盘、也不再逐次分配整块缓冲。
 	// 预算取自 config.BlockCacheBytes（<=0 关闭，此时为 nil，读路径退化为每次 ReadAt）。
