@@ -82,3 +82,54 @@ func TestOntologyRevision(t *testing.T) {
 		t.Fatal("mutable graph")
 	}
 }
+
+func TestInvestigation(t *testing.T) {
+	ctx := context.Background()
+	base, _ := dataset(t, "", "")
+	o, _ := semantic.KV().Ontology(base)
+	q := semantic.Question{Source: "members", Key: "m:M0"}
+	a := publish(t, "billing", "", ownership)
+	b := publish(t, "registry", "", ownership)
+	run := func(o semantic.Ontology, budget int, providers ...semantic.Provider) semantic.Report {
+		t.Helper()
+		plan, err := o.Plan(ctx, q, providers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := plan.Run(ctx, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	if _, err := o.Plan(ctx, q, a, a); err != semantic.ErrRedundant {
+		t.Fatal(err)
+	}
+	first := run(o, 1, b, a)
+	if !first.Attempts[1].Deferred || first.Conclusions[0].After.State != semantic.Pending {
+		t.Fatal(first.Attempts)
+	}
+	next := run(first.Ontology, 1, b, a)
+	if next.Attempts[0].Action != semantic.Reuse || next.Attempts[1].Action != semantic.Challenge || next.Conclusions[0].After.State != semantic.Corroborated {
+		t.Fatal(next.Attempts)
+	}
+	changed := publish(t, "billing", "swap", ownership)
+	wait := run(next.Ontology, 0, changed, b)
+	if wait.Conclusions[0].After.State != semantic.Pending || len(wait.Ontology.Terms()[0].Missing) != 1 {
+		t.Fatal(wait)
+	}
+	wrong := changed
+	wrong.Ask = a.Ask
+	bad := run(next.Ontology, 1, wrong, b)
+	if bad.Attempts[1].Err != semantic.ErrCutMismatch || bad.Conclusions[0].After.State != semantic.Pending {
+		t.Fatal(bad.Attempts)
+	}
+	conflict := run(next.Ontology, 1, b, changed)
+	if conflict.Attempts[1].Action != semantic.Revise || conflict.Conclusions[0].Before.State != semantic.Corroborated || conflict.Conclusions[0].After.State != semantic.Conflicting {
+		t.Fatal(conflict.Attempts)
+	}
+	fixed := run(conflict.Ontology, 1, b, a)
+	if fixed.Conclusions[0].After.State != semantic.Corroborated {
+		t.Fatal(fixed.Attempts)
+	}
+}
