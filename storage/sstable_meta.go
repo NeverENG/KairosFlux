@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
+	"sync"
 )
 
 func (ss *SSTable) publishMetas() {
@@ -32,37 +34,32 @@ func (ss *SSTable) LoadSSTableMetaList() {
 		return
 	}
 
-	metas := make([]*SSTableMeta, 0)
-	count := 0
-
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".sst" {
-			continue
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+		return e.IsDir() || filepath.Ext(e.Name()) != ".sst"
+	})
+	// 固定分片同时限制打开的文件和过滤器预算。每片独占恢复缓冲，
+	// 写回原目录位置；全部完成后才排序、发布，完成顺序不影响可见性。
+	metas := make([]*SSTableMeta, len(entries))
+	workers := min(4, runtime.GOMAXPROCS(0), 1+len(entries)/64)
+	recoverShard := func(shard int) {
+		state := indexRecovery{budget: (64 << 20) / workers}
+		for i := shard; i < len(entries); i += workers {
+			path := filepath.Join(dir, entries[i].Name())
+			m, err := ss.recoverTable(path, &state)
+			if err != nil {
+				slog.Warn("failed to recover SSTable", "file", path, "error", err)
+				continue
+			}
+			metas[i] = m
 		}
-
-		fullPath := filepath.Join(dir, entry.Name())
-
-		file, err := os.Open(fullPath)
-		if err != nil {
-			slog.Warn("failed to open SSTable", "file", entry.Name(), "error", err)
-			continue
-		}
-
-		meta, idx, err := readTableMeta(file)
-		file.Close()
-		if err != nil {
-			slog.Warn("failed to read SSTable metadata", "file", entry.Name(), "error", err)
-			continue
-		}
-		if idx != nil {
-			ss.idxMu.Lock()
-			ss.indexCache[fullPath] = idx
-			ss.idxMu.Unlock()
-		}
-
-		metas = append(metas, meta)
-		count++
 	}
+	var wg sync.WaitGroup
+	for i := 1; i < workers; i++ {
+		wg.Go(func() { recoverShard(i) })
+	}
+	recoverShard(0)
+	wg.Wait()
+	metas = slices.DeleteFunc(metas, func(m *SSTableMeta) bool { return m == nil })
 
 	// 按最新输入的逻辑时间戳升序重建 metas，等价于内存中的发布位置——读路径靠 metas 逆序判定
 	// newest-wins，按文件名字符串排序会让旧 merged 盖过新 L0 而返回陈旧值。时间戳相同时
@@ -81,36 +78,47 @@ func (ss *SSTable) LoadSSTableMetaList() {
 	ss.publishMetas()
 	ss.mu.Unlock()
 
-	slog.Info("SSTable index loaded", "files", count, "dir", dir)
+	slog.Info("SSTable index loaded", "files", len(metas), "dir", dir)
 }
 
 // 只打开一次文件。恢复上界所用的块索引也是扫描、点读和语义查询的索引。
-func readTableMeta(f *os.File) (*SSTableMeta, *blockIndex, error) {
+func (ss *SSTable) recoverTable(path string, recovery *indexRecovery) (*SSTableMeta, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var header [4]byte
 	if _, err := f.ReadAt(header[:], 0); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:])
 	if int64(size) > info.Size()-4 {
-		return nil, nil, io.ErrUnexpectedEOF
+		return nil, io.ErrUnexpectedEOF
 	}
 	key := make([]byte, size)
 	if _, err := f.ReadAt(key, 4); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	meta := &SSTableMeta{
 		Level: parseLevelFromName(info.Name()), Filepath: f.Name(), MinKey: key, Size: info.Size(),
 	}
-	idx := readBlockIndex(f, info.Size())
+	idx, pb := readIndexTail(f, info.Size(), recovery)
 	if idx != nil {
 		meta.MaxKey = idx.entries[len(idx.entries)-1].LastKey
 		meta.MaxKeyKnown = true
+		ss.idxMu.Lock()
+		ss.indexCache[meta.Filepath] = idx
+		ss.idxMu.Unlock()
+		if pb != nil {
+			ss.cacheBloom(meta.Filepath, pb)
+		}
 	}
-	return meta, idx, nil
+	return meta, nil
 }
 
 // Metas 返回按发布时间排列的不可变元数据视图。

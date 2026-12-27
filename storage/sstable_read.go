@@ -241,52 +241,98 @@ func (ss *SSTable) loadBlockIndexFromFile(filepath string) *blockIndex {
 	return readBlockIndex(f, info.Size())
 }
 
-// readBlockIndex 顺序批读块索引，避免每个块分别读取键长、键和偏移。
-// 文件尾部不可用时保留无索引回退，不能靠猜测的上界裁剪。
+// 只复用顺序恢复块目录时随读的尾部。总预算按编码大小加对象开销
+// 估算，用完后仍可在首次点读落空时按需加载。没有异步预热任务。
+type indexRecovery struct {
+	reader *bufio.Reader
+	budget int
+}
+
+func (rec *indexRecovery) inlineBloom(tail []byte) *PartitionedBloom {
+	const overhead = 512
+	cost := len(tail) + overhead
+	n := len(tail) - int(bloomTrailerSize)
+	if cost > rec.budget || n < 5 || tail[0] == DefaultNamespaceSep || binary.BigEndian.Uint32(tail[1:5]) != 1 {
+		return nil
+	}
+	if binary.BigEndian.Uint64(tail[n:]) != uint64(n) || binary.BigEndian.Uint32(tail[n+8:]) != bloomTrailerMagic {
+		return nil
+	}
+	pb, err := DecodePartitionedBloom(tail[:n], 0, defaultBloomFPRate)
+	if err != nil {
+		return nil
+	}
+	rec.budget -= cost
+	return pb
+}
+
 func readBlockIndex(f *os.File, size int64) *blockIndex {
+	idx, _ := readIndexTail(f, size, nil)
+	return idx
+}
+
+// readIndexTail 顺序批读块索引。文件尾部不可用时保留无索引回退，
+// 不能靠猜测的上界裁剪。过滤器不可用不影响块索引。
+func readIndexTail(f *os.File, size int64, recovery *indexRecovery) (*blockIndex, *PartitionedBloom) {
 	end := size - indexFooterSize
 	var footer [indexFooterSize]byte
 	if end <= 0 {
-		return nil
+		return nil, nil
 	}
 	if _, err := f.ReadAt(footer[:], end); err != nil {
-		return nil
+		return nil, nil
 	}
 	count := binary.BigEndian.Uint32(footer[:4])
 	start := int64(binary.BigEndian.Uint64(footer[4:12]))
 	if binary.BigEndian.Uint32(footer[12:]) != indexFooterMagic || count == 0 || start <= 0 || start > end-12*int64(count) {
-		return nil
+		return nil, nil
 	}
 	remaining := end - start
-	r := bufio.NewReaderSize(io.NewSectionReader(f, start, remaining), int(min(remaining, 32<<10)))
+	section := io.NewSectionReader(f, start, remaining)
+	var r *bufio.Reader
+	const readAhead = 128 << 10
+	if recovery != nil && recovery.reader == nil && remaining <= readAhead && recovery.budget > 0 {
+		recovery.reader = bufio.NewReaderSize(nil, readAhead)
+	}
+	if recovery != nil && recovery.reader != nil && remaining <= int64(recovery.reader.Size()) && recovery.budget > 0 {
+		r = recovery.reader
+		r.Reset(section)
+	} else {
+		r = bufio.NewReaderSize(section, int(min(remaining, 32<<10)))
+	}
 	entries := make([]BlockIndexEntry, 0, min(count, 1024))
 	var buf [8]byte
 	for i := uint32(0); i < count; i++ {
 		if _, err := io.ReadFull(r, buf[:4]); err != nil {
-			return nil
+			return nil, nil
 		}
 		n := binary.BigEndian.Uint32(buf[:4])
 		remaining -= 12 + int64(n)
 		if remaining < 12*int64(count-i-1) {
-			return nil
+			return nil, nil
 		}
 		key := make([]byte, n)
 		if _, err := io.ReadFull(r, key); err != nil {
-			return nil
+			return nil, nil
 		}
 		if _, err := io.ReadFull(r, buf[:]); err != nil {
-			return nil
+			return nil, nil
 		}
 		off := int64(binary.BigEndian.Uint64(buf[:]))
 		if off < 0 || off >= start || i == 0 && off != 0 {
-			return nil
+			return nil, nil
 		}
 		if i > 0 && (off <= entries[i-1].BlockOffset || bytes.Compare(entries[i-1].LastKey, key) >= 0) {
-			return nil
+			return nil, nil
 		}
 		entries = append(entries, BlockIndexEntry{LastKey: key, BlockOffset: off})
 	}
-	return &blockIndex{entries: entries, dataEnd: start}
+	idx := &blockIndex{entries: entries, dataEnd: start}
+	if recovery != nil && r == recovery.reader && int64(r.Buffered()) == remaining {
+		tail, _ := r.Peek(r.Buffered())
+		return idx, recovery.inlineBloom(tail)
+	}
+	return idx, nil
 }
 
 // searchBlock 二分块索引定位目标块，单次 ReadAt 读入整块后在内存中扫描。
