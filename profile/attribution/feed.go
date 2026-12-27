@@ -147,6 +147,7 @@ type Delivery struct {
 	cursor    string
 	seq       uint64
 	id        string
+	access    context.Context
 }
 
 func (d *Delivery) Sequence() uint64   { return d.seq }
@@ -159,12 +160,21 @@ func (d *Delivery) Ack(ctx context.Context) (bool, error) {
 	if d == nil || d.store == nil || d.seq == 0 {
 		return false, profile.ErrInvalidInput
 	}
+	if d.access != nil && d.access.Err() != nil {
+		return false, d.access.Err()
+	}
 	return appendRecord(ctx, d.store, d.cursor, d.seq-1, []byte(d.id))
 }
 
 // Next returns nil when caught up. A failure leaves the cursor unchanged.
 // The same bindings and rules must be valid for both historical checkpoints.
 func (f Feed) Next(ctx context.Context, consumer string, b Bindings, rules ...dependency.Rule) (*Delivery, error) {
+	return f.next(ctx, consumer, func(ctx context.Context, p publication) (*Delivery, error) {
+		return f.resolve(ctx, p, b, rules)
+	})
+}
+
+func (f Feed) next(ctx context.Context, consumer string, resolve func(context.Context, publication) (*Delivery, error)) (*Delivery, error) {
 	if consumer == "" || !utf8.ValidString(consumer) {
 		return nil, profile.ErrInvalidInput
 	}
@@ -212,6 +222,19 @@ func (f Feed) Next(ctx context.Context, consumer string, b Bindings, rules ...de
 	if p.Previous != string(ack.Payload) {
 		return nil, ErrFeed
 	}
+	d, err := resolve(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.store, d.cursor, d.seq, d.id = f.Store, cursor, seq, p.Checkpoint
+	return d, nil
+}
+
+// Restore the evidence transition separately from the consumer's progress.
+func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []dependency.Rule) (*Delivery, error) {
 	next, err := Restore(ctx, f.Store, p.Checkpoint, b, rules...)
 	if err != nil {
 		return nil, err
@@ -219,7 +242,7 @@ func (f Feed) Next(ctx context.Context, consumer string, b Bindings, rules ...de
 	if next.contractID() != p.Contract {
 		return nil, ErrFeed
 	}
-	d := &Delivery{store: f.Store, cursor: cursor, seq: seq, id: p.Checkpoint, Tracker: next}
+	d := &Delivery{Tracker: next}
 	if p.Previous == p.Checkpoint {
 		return d, nil
 	}
