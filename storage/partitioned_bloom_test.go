@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 )
@@ -19,7 +20,7 @@ func TestSplitNamespace(t *testing.T) {
 	}
 	for _, c := range cases {
 		ns, suf := splitNamespace([]byte(c.key), ':')
-		if ns != c.wantNS || string(suf) != c.wantSuf {
+		if string(ns) != c.wantNS || string(suf) != c.wantSuf {
 			t.Errorf("split(%q) = (%q, %q), want (%q, %q)", c.key, ns, suf, c.wantNS, c.wantSuf)
 		}
 	}
@@ -81,5 +82,34 @@ func TestPartitionedEncodeDecode(t *testing.T) {
 		if !got.MayContain([]byte(fmt.Sprintf("order:%d", i))) {
 			t.Fatalf("decoded missing order:%d", i)
 		}
+	}
+}
+
+func TestDecodePartitionedBloomBounds(t *testing.T) {
+	pb := BuildPartitionedBloom([][]byte{[]byte("a:key")}, ':', 0.01)
+	blob := pb.Encode()
+	reject := func(raw []byte) {
+		t.Helper()
+		if _, err := DecodePartitionedBloom(raw, 0, 0.01); err == nil {
+			t.Fatalf("accepted %x", raw)
+		}
+	}
+	for n := range len(blob) {
+		reject(blob[:n])
+	}
+	reject(append(bytes.Clone(blob), 0))
+	dup := append(bytes.Clone(blob), blob[5:]...)
+	dup[4] = 2
+	reject(dup)
+	// count, namespace length, encoded filter length, bit count and probe count
+	for _, off := range []int{1, 5, 10, 14, 22} {
+		bad := bytes.Clone(blob)
+		for j := range 4 {
+			bad[off+j] = 0xff
+		}
+		reject(bad)
+	}
+	if _, err := DecodeBloomFilter(bytes.Repeat([]byte{0xff}, 16)); err == nil {
+		t.Fatal("accepted overflowing bit length")
 	}
 }

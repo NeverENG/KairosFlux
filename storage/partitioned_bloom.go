@@ -38,11 +38,11 @@ func NewPartitionedBloom(sep byte, nPerPartition int, p float64) *PartitionedBlo
 
 // splitNamespace 以首个 sep 为界拆出 (命名空间, 后缀)。
 // 无 sep 时命名空间为空串（默认仓库），后缀为整个 key。
-func splitNamespace(key []byte, sep byte) (string, []byte) {
+func splitNamespace(key []byte, sep byte) ([]byte, []byte) {
 	if i := bytes.IndexByte(key, sep); i >= 0 {
-		return string(key[:i]), key[i+1:]
+		return key[:i], key[i+1:]
 	}
-	return "", key
+	return nil, key
 }
 
 // BuildPartitionedBloom 根据全部 key 一次性构建：先按仓库预统计元素数，
@@ -51,9 +51,14 @@ func splitNamespace(key []byte, sep byte) (string, []byte) {
 // 逐个懒创建（共用一个 n）更精确。
 func BuildPartitionedBloom(keys [][]byte, sep byte, p float64) *PartitionedBloom {
 	counts := make(map[string]int)
+	// 排序键通常共享前缀，只在前缀变化时为字典复制字符串。
+	var last string
 	for _, k := range keys {
 		ns, _ := splitNamespace(k, sep)
-		counts[ns]++
+		if string(ns) != last {
+			last = string(ns)
+		}
+		counts[last]++
 	}
 	pb := &PartitionedBloom{
 		sep:        sep,
@@ -66,7 +71,7 @@ func BuildPartitionedBloom(keys [][]byte, sep byte, p float64) *PartitionedBloom
 	}
 	for _, k := range keys {
 		ns, suf := splitNamespace(k, sep)
-		pb.partitions[ns].Add(suf)
+		pb.partitions[string(ns)].Add(suf)
 	}
 	return pb
 }
@@ -74,10 +79,10 @@ func BuildPartitionedBloom(keys [][]byte, sep byte, p float64) *PartitionedBloom
 // Add 按命名空间路由到对应分区，前缀删除后插入后缀。
 func (pb *PartitionedBloom) Add(key []byte) {
 	ns, suffix := splitNamespace(key, pb.sep)
-	bf := pb.partitions[ns]
+	bf := pb.partitions[string(ns)]
 	if bf == nil {
 		bf = NewBloomFilter(pb.n, pb.p)
-		pb.partitions[ns] = bf
+		pb.partitions[string(ns)] = bf
 	}
 	bf.Add(suffix)
 }
@@ -85,7 +90,7 @@ func (pb *PartitionedBloom) Add(key []byte) {
 // MayContain 命名空间不存在直接返回 false；否则在对应分区查后缀。
 func (pb *PartitionedBloom) MayContain(key []byte) bool {
 	ns, suffix := splitNamespace(key, pb.sep)
-	bf := pb.partitions[ns]
+	bf := pb.partitions[string(ns)]
 	if bf == nil {
 		return false
 	}
@@ -124,33 +129,42 @@ func DecodePartitionedBloom(data []byte, nPerPartition int, p float64) (*Partiti
 		return nil, errors.New("partitioned bloom: data too short")
 	}
 	pb := NewPartitionedBloom(data[0], nPerPartition, p)
-	r := bytes.NewReader(data[1:])
-	var partCount uint32
-	if err := binary.Read(r, binary.BigEndian, &partCount); err != nil {
-		return nil, err
-	}
-	for i := uint32(0); i < partCount; i++ {
-		var nsLen uint32
-		if err := binary.Read(r, binary.BigEndian, &nsLen); err != nil {
-			return nil, err
+	count := binary.BigEndian.Uint32(data[1:5])
+	data = data[5:]
+	// 字段长度必须落在已读段内。直接借用切片解码，结果独立持有键和位图。
+	for range count {
+		ns, rest, ok := takeBloomField(data)
+		if !ok {
+			return nil, io.ErrUnexpectedEOF
 		}
-		nsBytes := make([]byte, nsLen)
-		if _, err := io.ReadFull(r, nsBytes); err != nil {
-			return nil, err
+		bits, rest, ok := takeBloomField(rest)
+		if !ok {
+			return nil, io.ErrUnexpectedEOF
 		}
-		var bloomLen uint32
-		if err := binary.Read(r, binary.BigEndian, &bloomLen); err != nil {
-			return nil, err
-		}
-		bloomBytes := make([]byte, bloomLen)
-		if _, err := io.ReadFull(r, bloomBytes); err != nil {
-			return nil, err
-		}
-		bf, err := DecodeBloomFilter(bloomBytes)
+		bf, err := DecodeBloomFilter(bits)
 		if err != nil {
 			return nil, err
 		}
-		pb.partitions[string(nsBytes)] = bf
+		if pb.partitions[string(ns)] != nil {
+			return nil, errors.New("partitioned bloom: duplicate namespace")
+		}
+		pb.partitions[string(ns)] = bf
+		data = rest
+	}
+	if len(data) > 0 {
+		return nil, errors.New("partitioned bloom: trailing data")
 	}
 	return pb, nil
+}
+
+func takeBloomField(data []byte) (field, rest []byte, ok bool) {
+	if len(data) < 4 {
+		return nil, nil, false
+	}
+	n := binary.BigEndian.Uint32(data)
+	data = data[4:]
+	if uint64(n) > uint64(len(data)) {
+		return nil, nil, false
+	}
+	return data[:n], data[n:], true
 }

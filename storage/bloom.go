@@ -108,8 +108,12 @@ func DecodeBloomFilter(data []byte) (*BloomFilter, error) {
 	}
 	m := binary.BigEndian.Uint64(data[0:8])
 	k := binary.BigEndian.Uint64(data[8:16])
-	words := (m + 63) / 64
-	if k == 0 || m == 0 || uint64(len(data)-16) != words*8 {
+	// 与 NewBloomFilter 的取值范围一致。避免 m+63 溢出或损坏的 k 导致无界探测。
+	if m == 0 || k == 0 || k > 2048 {
+		return nil, errors.New("bloom: invalid parameters")
+	}
+	words := (m-1)/64 + 1
+	if uint64(len(data)-16) != words*8 {
 		return nil, errors.New("bloom: corrupt data")
 	}
 	bits := make([]uint64, words)
