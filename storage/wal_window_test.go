@@ -36,6 +36,21 @@ func TestWALCommitWindow(t *testing.T) {
 		check(5, 150*time.Microsecond)
 		check(1, 150*time.Microsecond)
 		check(1, 0)
+		// Only dense bursts get the longer grace. A quiet group resets it.
+		for range 14 {
+			w.reqCh <- &walReq{}
+		}
+		check(15, 150*time.Microsecond)
+		for range 15 {
+			w.reqCh <- &walReq{}
+		}
+		go func() {
+			time.Sleep(300 * time.Microsecond)
+			w.reqCh <- &walReq{}
+		}()
+		check(17, 350*time.Microsecond)
+		check(1, 350*time.Microsecond)
+		check(1, 0)
 		for range walMaxBatch {
 			w.reqCh <- &walReq{}
 		}

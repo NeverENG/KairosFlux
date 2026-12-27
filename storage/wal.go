@@ -297,11 +297,17 @@ func (c *commitWindow) stop() {
 
 func (c *commitWindow) collect(w *WAL, prior []*walReq, first *walReq) []*walReq {
 	const minimum = 4
-	const grace = 150 * time.Microsecond
 	batch := append(prior[:0], first)
 	w.drainInto(&batch)
 	if len(batch) == walMaxBatch || (len(prior) < minimum && len(batch) < minimum) {
 		return batch
+	}
+	// Dense bursts frequently split across two durability barriers.
+	// Decide once from the drained queue and the immediately preceding
+	// batch. Later arrivals cannot extend the deadline.
+	grace := 150 * time.Microsecond
+	if len(prior) >= 16 || len(batch) >= 16 {
+		grace = 350 * time.Microsecond
 	}
 	if c.timer == nil {
 		c.timer = time.NewTimer(grace)
