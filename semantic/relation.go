@@ -143,37 +143,9 @@ var ErrUnverified = errors.New("semantic: no supported reference")
 // Resolve requires one supported hypothesis and actual refutations for
 // every other discovered target of this endpoint. Ranking is not a tiebreaker.
 func (s Study) Resolve(from Endpoint, key string) (Relation, belief.Witness, error) {
-	var chosen *Finding
-	unresolved := false
-	for i, c := range s.discovery.Candidates {
-		if c.Relation.From != from {
-			continue
-		}
-		if i >= len(s.findings) {
-			unresolved = true
-			continue
-		}
-		f := &s.findings[i]
-		switch f.Belief.Verification().State {
-		case belief.Refuted:
-			continue
-		case belief.Supported:
-			if chosen != nil {
-				unresolved = true
-			}
-			chosen = f
-		default:
-			unresolved = true
-		}
-	}
-	if chosen == nil {
-		return Relation{}, belief.Witness{}, ErrUnverified
-	}
-	if unresolved {
-		return Relation{}, belief.Witness{}, ErrAmbiguous
-	}
-	if chosen.NovelMatches == 0 {
-		return Relation{}, belief.Witness{}, ErrRepeated
+	chosen, err := s.winner(from)
+	if err != nil {
+		return Relation{}, belief.Witness{}, err
 	}
 	w, ok := chosen.Belief.Explain(key)
 	if !ok || w.Verdict != belief.Supports || w.Match == nil || w.Match.Count != 1 {
@@ -252,4 +224,40 @@ func (s Study) Distinguish(ctx context.Context, from Endpoint) (Disagreement, bo
 		}
 	}
 	return Disagreement{}, false, nil
+}
+
+func (s Study) winner(from Endpoint) (*Finding, error) {
+	var chosen *Finding
+	unresolved := false
+	for i, c := range s.discovery.Candidates {
+		if c.Relation.From != from {
+			continue
+		}
+		if i >= len(s.findings) {
+			unresolved = true
+			continue
+		}
+		f := &s.findings[i]
+		switch f.Belief.Verification().State {
+		case belief.Refuted:
+			continue
+		case belief.Supported:
+			if chosen != nil {
+				unresolved = true
+			}
+			chosen = f
+		default:
+			unresolved = true
+		}
+	}
+	if chosen == nil {
+		return nil, ErrUnverified
+	}
+	if unresolved {
+		return nil, ErrAmbiguous
+	}
+	if chosen.NovelMatches == 0 {
+		return nil, ErrRepeated
+	}
+	return chosen, nil
 }
