@@ -406,12 +406,3 @@ func (ss *SSTable) readFromSSTableFull(filepath string, key []byte) ([]byte, boo
 	}
 	return nil, false
 }
-
-// MergeSSTable 把 files 归并为 targetLevel 上的一个新 SSTable，即 compaction 的落地实现。
-//
-// 正确性不变量（慎改）：同 key 的 tie-break 由 files 的 srcIdx 决定（越大越新，见下），
-// compaction 输出文件用 time.Now() 打新 ts。这依赖调用方 CompactSSTable「一次 compaction 卷走整层全部文件」：
-// 因此同 key 的多个版本要么都在本次输入里（srcIdx 定新旧），要么更新的版本在更浅层的
-// 更晚 ts 文件里——读路径据此按创建 ts 判 newest-wins（见 memtable.go getFromSSTables）。
-// 若引入 overlap-aware / 部分选择或跨层 compaction，必须同时确保「低 level = 更新」进入 tie-break，
-// 并把 recency 显式化（per-key 序号），否则 compaction 会静默选中陈旧值。

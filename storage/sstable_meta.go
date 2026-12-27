@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 )
 
@@ -92,7 +93,7 @@ func (ss *SSTable) LoadSSTableMetaList() {
 		count++
 	}
 
-	// 按创建时间戳升序重建 metas，等价于内存中的创建（append）序——读路径靠 metas 逆序判定
+	// 按最新输入的逻辑时间戳升序重建 metas，等价于内存中的发布位置——读路径靠 metas 逆序判定
 	// newest-wins，按文件名字符串排序会让旧 merged 盖过新 L0 而返回陈旧值。时间戳相同时
 	// 退回文件名比较以保证确定性。
 	sort.Slice(metas, func(i, j int) bool {
@@ -175,4 +176,17 @@ func (ss *SSTable) DeleteSSTable(meta *SSTableMeta) {
 	ss.bloomMu.Lock()
 	delete(ss.bloomCache, meta.Filepath)
 	ss.bloomMu.Unlock()
+}
+
+// The merged table shadows its inputs, never a newer concurrent flush.
+func (ss *SSTable) addMerged(meta, newest *SSTableMeta) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	at := slices.Index(ss.metas, newest)
+	if at < 0 {
+		ss.metas = append(ss.metas, meta)
+	} else {
+		ss.metas = slices.Insert(ss.metas, at+1, meta)
+	}
+	ss.publishMetas()
 }

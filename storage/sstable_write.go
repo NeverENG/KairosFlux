@@ -203,7 +203,11 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 	defer mi.Close()
 
 	// targetLevel 编进文件名，使重启（LoadSSTableMetaList）能恢复该文件的 level。
-	filename := fmt.Sprintf("sstable_merged_L%d_%d.sst", targetLevel, time.Now().UnixNano())
+	// Preserve the newest input's logical order even if a concurrent flush
+	// publishes before the merge completes. The middle timestamp is for uniqueness.
+	newest := files[len(files)-1]
+	frontier := parseCreateTsFromName(filepath.Base(newest.Filepath))
+	filename := fmt.Sprintf("sstable_merged_L%d_%d_%d.sst", targetLevel, time.Now().UnixNano(), frontier)
 	dir := ss.dir
 	fullPath := filepath.Join(dir, filename)
 
@@ -323,7 +327,7 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 
 	derived.publish()
 	terms.publish()
-	ss.AddMeta(newMeta)
+	ss.addMerged(newMeta, newest)
 	compactionBytesWritten.Add(info.Size())
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", info.Size())
 
