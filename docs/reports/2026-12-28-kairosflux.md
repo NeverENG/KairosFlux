@@ -2244,3 +2244,27 @@ GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkVersionBurst$' -be
 GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkProjectedWrite$' -benchtime=1024x -benchmem -timeout=90s
 GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenMillion$' -benchtime=1x -benchmem -v -timeout=140s
 ```
+
+## 06:06 · 离线 Agent 能查到某次撤回针对谁吗
+
+举例来说，提醒 Agent 在批次 1 收到了别名 A 的有效证明，批次 2 有上万项变化，批次 3 又恢复了。用户追问第二批时，直接读最新状态会漏掉撤回，完整 Replay 每次要验证和解码 48 个块。现在可调用 `box.Lookup(ctx, 2, alias)`，返回这一批的变更与检查点，可将 Withdrawn 和第一批 Proof 对上。若成功但变更为 nil，只能说明这批没有该别名的变化。Pending 是归属待证，Unknown 是身份已经确认但事实尚无法判定，两者必须分开。要读证据原文仍需对应来源的授权。
+
+`50b2e58` 复用接收时跨页校验的严格排序、已提交清单和不可变块。先校验清单，对块首别名做二分，验证每个访问块的内容哈希，保留唯一候选块完整解码。存储格式、网络协议和接收时写入量均不变。块读取为对数级，清单解析仍随块数线性增长。Lookup 不审计未访问的块，整批核验仍使用 Replay。
+
+### 同一订阅重开后的历史点查
+
+用真实回环 A2A 分页接收 12,288 个别名的初次确认、撤回、恢复三批，逐批确认后重开本地数据库。计时只含本地单读者查询。第 j 次查第 j%3+1 批、第 (j×7919)%12288 个别名，逐项与远端原始变更及检查点比较。旧版本在 Replay 回调中过滤并等待全批校验成功，新版本查指定别名。对照为已经有收件箱的 ccaa909，整夜基线 bd192a0 无此功能。ABBA、BAAB，各 4 轮 × 384 次，下面为各轮统计量的中位数。
+
+| 路径 | 查询/s | p50 / p95 / p99 ms | 块/查询 | B/查询 | 分配/查询 | 整进程峰值 RSS MiB |
+|---|---:|---|---:|---:|---:|---:|
+| ccaa909 Replay | 127.55 | 8.067 / 9.000 / 9.628 | 48 | 7,293,479 | 46,394 | 201.89 |
+| 50b2e58 Lookup | 3,415.5 | 0.291 / 0.330 / 0.477 | 5.688 | 533,843 | 1,179 | 201.02 |
+
+3,072 次结果无差异。此类单对象历史提问吞吐约为原来的 26.8 倍，四轮新版 p99 范围 0.454–0.569 ms。首次试验每访问一块就全解码，平均读 4.802 块，但只有 1,243–1,295 查询/s。保留只解码首项的实现，虽多读约 0.89 块，减少了无关对象的解析。现在每次查询仍分配约 521 KiB。同批大量别名连续询问时应一次 Replay 批量过滤，不能把这个加速比套在整批恢复上。
+
+复现命令如下。旧版从当前基准只移植 measuredInbox 与 replay 分支。原始日志在本机 /tmp/kf-night-1227/alias，compare 脚本与 stats.py 使用编号 3–6，full 子目录保存最初全解码试验。全仓测试与 go vet 通过。竞态测试重复三次，覆盖进程退出、未发布批次、块边界、损坏块、取消、空批、跨块未命中和长度不一的中文转义别名。
+
+```sh
+GOMEMLIMIT=1GiB go test ./semantic -run '^$' -bench '^BenchmarkInboxAlias$' -benchtime=384x -benchmem -timeout=95s
+go test -race ./skills/changes ./semantic -run '^Test(InboxPublication|AttributionInbox|InboxWALRecovery)$' -count=3 -timeout=120s
+```
