@@ -118,3 +118,111 @@ func TestTermFenceWithoutPrefix(t *testing.T) {
 		t.Fatal("missed deletion")
 	}
 }
+
+// A fast reader advances its watermark while the slow reader misses three
+// waves. Both must detect an anchor withdrawal at the oldest retained slot.
+func TestTermFenceBurst(t *testing.T) {
+	p := wordIndex()
+	p.Anchor = func([]byte) string { return "head" }
+	p.Visible = func(_, _, head []byte) (bool, error) { return string(head) == "present", nil }
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	put := func(k, v string) {
+		if err := db.Put([]byte(k), []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pad := func(n int) {
+		for range n {
+			put("unrelated", "blue")
+		}
+	}
+	put("candidate", "red")
+	put("head", "present")
+	db.Flush()
+	fast := db.TrackTerms(p.Revision, "red")
+	slow := db.TrackTerms(p.Revision, "red")
+	read := func(c *TermCursor, n int, reuse bool) {
+		t.Helper()
+		rows, s, err := c.Read(t.Context())
+		if err != nil || len(rows) != n || s.ReusedResult != reuse {
+			t.Fatal(n, reuse, rows, s, err)
+		}
+	}
+	read(fast, 1, false)
+	read(slow, 1, false)
+	for range 3 {
+		pad(128)
+		read(fast, 1, true)
+	}
+	read(slow, 1, true)
+	if err := db.Delete([]byte("head")); err != nil {
+		t.Fatal(err)
+	}
+	pad(termWindow - 1)
+	read(slow, 0, false)
+	read(fast, 0, false)
+	pad(termWindow - 1)
+	put("head", "present")
+	read(slow, 1, false)
+	pad(1)
+	read(fast, 1, false)
+	// A candidate changes its signature so it no longer covers the query.
+	// Key membership must revoke the result, even if all later writes miss.
+	put("candidate", "blue")
+	pad(383)
+	read(fast, 0, false)
+	put("candidate", "red")
+	pad(383)
+	read(fast, 1, false)
+}
+
+func TestTermFenceSearchBudget(t *testing.T) {
+	db := Engine{termChanges: new([termWindow]termChange)}
+	f := &termFence{want: signature{1, 1}}
+	prev := termPrefix{fence: f}
+	for _, tc := range []struct{ keys, limit int }{
+		{0, 512}, {1, 512}, {2, 512}, {255, 152}, {1 << 18, 64},
+	} {
+		f.keys = make([]uint64, tc.keys)
+		for i := range f.keys {
+			f.keys[i] = uint64(i + 1)
+		}
+		if !db.unchanged(&prev, termView{epoch: uint64(tc.limit)}) || db.unchanged(&prev, termView{epoch: uint64(tc.limit + 1)}) {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func BenchmarkFenceBurst(b *testing.B) {
+	for _, n := range []int{2, 1 << 18} {
+		b.Run(fmt.Sprintf("keys=%d", n), func(b *testing.B) {
+			db := Engine{termChanges: new([termWindow]termChange)}
+			f := &termFence{want: signature{1, 1}, keys: make([]uint64, n)}
+			for i := range f.keys {
+				f.keys[i] = uint64(2*i + 1)
+			}
+			for i := range db.termChanges {
+				db.termChanges[i].key = uint64((i*1031)%n) * 2
+			}
+			prev := termPrefix{fence: f}
+			for _, lag := range []uint64{64, 128, 384, 512} {
+				b.Run(fmt.Sprintf("lag=%d", lag), func(b *testing.B) {
+					view := termView{epoch: lag}
+					var reuse bool
+					b.ReportAllocs()
+					for b.Loop() {
+						db.mu.RLock()
+						reuse = db.unchanged(&prev, view)
+						db.mu.RUnlock()
+					}
+					if reuse {
+						b.ReportMetric(1, "reused")
+					} else {
+						b.ReportMetric(0, "reused")
+					}
+				})
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"hash/maphash"
+	"math/bits"
 	"slices"
 )
 
@@ -10,7 +11,14 @@ import (
 // Both sides share a process-local seed. Nothing here survives a reopen.
 var termKeySeed = maphash.MakeSeed()
 
-const termWindow = 64
+const (
+	// 12 KiB per projected engine, allocated on its first mutation.
+	termWindow   = 512
+	maxFenceKeys = 1 << 18
+	// Preserve the old worst-case binary search depth (64 large lookups)
+	// while allowing a narrow subscription to span a longer write burst.
+	termSearchBudget = 64 * 19
+)
 
 type termChange struct {
 	key   uint64
@@ -38,7 +46,7 @@ func (p *probe) fence() *termFence {
 	// Keep hashes only, with a separate 2 MiB cap. This witness remains
 	// usable even when candidate payloads exceed the retained prefix budget.
 	n := len(p.hits) + len(p.anchors)
-	if n > 1<<18 {
+	if n > maxFenceKeys {
 		return nil
 	}
 	f := &termFence{want: p.want, keys: make([]uint64, 0, n)}
@@ -55,6 +63,9 @@ func (f *termFence) affected(change termChange) bool {
 	if change.terms.covers(f.want) {
 		return true
 	}
+	if len(f.keys) <= 2 {
+		return slices.Contains(f.keys, change.key)
+	}
 	_, known := slices.BinarySearch(f.keys, change.key)
 	return known
 }
@@ -65,7 +76,13 @@ func (m *Engine) unchanged(prev *termPrefix, current termView) bool {
 	if current == prev.view {
 		return true
 	}
-	if prev.fence == nil || prev.view.untracked != current.untracked || current.epoch-prev.view.epoch > termWindow || m.termChanges == nil {
+	lag := current.epoch - prev.view.epoch
+	if prev.fence == nil || prev.view.untracked != current.untracked || lag > termWindow || m.termChanges == nil {
+		return false
+	}
+	// Avoid extending the read-side critical section by a factor of eight
+	// for large fences. Above budget, use the ordinary pinned probe.
+	if int(lag)*bits.Len(uint(len(prev.fence.keys))) > termSearchBudget {
 		return false
 	}
 	for epoch := prev.view.epoch; epoch != current.epoch; epoch++ {
