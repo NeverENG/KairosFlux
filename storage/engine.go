@@ -43,9 +43,8 @@ type Engine struct {
 
 	sst *SSTable
 
-	closed        bool // protected by mu, fences publication after projection
-	creditWaiters atomic.Int64
-	credits       *credit.Pool // 字节级令牌桶背压：限制未 flush 数据的内存占用
+	closed  bool         // protected by mu, fences publication after projection
+	credits *credit.Pool // 字节级令牌桶背压：限制未 flush 数据的内存占用
 
 	// 构造时从 config 快照的阈值：flush 触发大小与 compaction 触发文件数。快照而非在
 	// 后台 goroutine（FlushWorker/ListenCompactCh）里读全局 config.G，避免与（测试中）
@@ -361,9 +360,7 @@ func (m *Engine) Put(key []byte, value []byte) error {
 		m.recordTermChange(key, sig)
 	}
 
-	// 预占信用到写入之间可能暂停投影，等待者触发的 flush 也可能已刷空。
-	// 发布时补发信号，确保仍在等待的写入有机会获得信用。
-	if m.active.size > m.maxSize || m.creditWaiters.Load() > 0 {
+	if m.active.size > m.maxSize {
 		m.StartFlush()
 	}
 	m.mu.Unlock()
@@ -371,6 +368,10 @@ func (m *Engine) Put(key []byte, value []byte) error {
 	// 覆盖写实际增量 < 预占的 full，归还多占部分，避免信用单调泄漏
 	if over := full - delta; over != 0 {
 		m.credits.Release(over)
+	} else {
+		// 投影期间的压力信号可能已被空刷消耗。归还额度时会检查剩余队列，
+		// 没有多占额度时也要让等待者知道这笔数据已可刷盘。
+		m.credits.Notify()
 	}
 	return nil
 }
@@ -380,16 +381,12 @@ func (m *Engine) acquireCredit(n int64) bool {
 	if m.credits.TryAcquire(n) {
 		return true
 	}
-	// 先登记再发信号，与 Put 发布后的检查配对，避免窗口期丢失唤醒。
-	m.creditWaiters.Add(1)
-	defer m.creditWaiters.Add(-1)
 	select {
 	case <-m.stopCh:
 		return false
 	default:
 	}
 	metrics.BackpressureStalls.Add(1)
-	m.StartFlush()
 	return m.credits.Acquire(n)
 }
 
@@ -432,13 +429,17 @@ func (m *Engine) StartFlush() {
 //  3. 释放锁，在锁外将 dirty 数据写入 SSTable
 //  4. flush 完成后将 dirty 置 nil
 func (m *Engine) Flush() {
+	m.flush(false)
+}
+
+func (m *Engine) flush(pressureOnly bool) {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
 	// 步骤 1-2: 持锁进行交换（快速操作）
 	m.mu.Lock()
 	// dirty 非 nil 说明上一次 flush 失败遗留，本次直接重试它，不再交换（避免覆盖丢数据）
 	if m.dirty == nil {
-		if m.active.size == 0 {
+		if m.active.size == 0 || (pressureOnly && !m.credits.Waiting()) {
 			m.mu.Unlock()
 			return
 		}
@@ -475,6 +476,12 @@ func (m *Engine) FlushWorker() {
 		case <-m.flushCh:
 			m.Flush()
 			m.requestCompaction()
+		case <-m.credits.Pressure():
+			// 上一轮归还的额度可能已满足等待者，不要为旧信号再刷一张小表。
+			if m.credits.Waiting() {
+				m.flush(true)
+				m.requestCompaction()
+			}
 		case <-m.stopCh:
 			return
 		}

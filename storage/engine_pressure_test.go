@@ -100,3 +100,21 @@ func TestEngineClosedWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A reservation may be granted before the worker takes flushMu.
+// A stale pressure event must not consume an explicit flush request.
+func TestExpiredPressure(t *testing.T) {
+	db := NewEngine(Options{Dir: t.TempDir(), MaxInflightBytes: 8})
+	defer db.Close()
+	if err := db.Put([]byte("a"), []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	db.flush(true)
+	if db.InflightBytes() != 2 || len(db.sst.Metas()) != 0 {
+		t.Fatal("flushed without a waiter")
+	}
+	db.Flush()
+	if db.InflightBytes() != 0 || len(db.sst.Metas()) != 1 {
+		t.Fatal("explicit flush suppressed")
+	}
+}
