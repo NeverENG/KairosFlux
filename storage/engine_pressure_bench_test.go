@@ -65,6 +65,13 @@ func BenchmarkProjectedPressure(b *testing.B) {
 			for _, p := range []int{50, 95, 99} {
 				b.ReportMetric(float64(durations[(len(durations)*p-1)/100])/1e3, fmt.Sprintf("p%d-us", p))
 			}
+			// Eight waiting writers across ~104 flushes can put the stall
+			// population on either side of p99. Count slow calls directly.
+			b.ReportMetric(float64(durations[(len(durations)*999-1)/1000])/1e3, "p999-us")
+			for _, ms := range []int{1, 5, 10} {
+				first, _ := slices.BinarySearch(durations, time.Duration(ms)*time.Millisecond)
+				b.ReportMetric(float64(len(durations)-first), fmt.Sprintf("ge%dms", ms))
+			}
 			db.Flush()
 			if db.InflightBytes() != 0 {
 				b.Fatal("credit leak", db.InflightBytes())

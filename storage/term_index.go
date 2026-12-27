@@ -149,12 +149,32 @@ func (w *termWriter) flush() {
 	clear(w.lanes[:])
 }
 
-func (w *termWriter) publish() {
+// syncTable overlaps independent data and index barriers. The index is
+// disposable, but a failed main barrier must leave both names unpublished.
+// Always join the worker before cleanup, including on a main-file error.
+func syncTable(file *pendingTable, w *termWriter) error {
 	if w == nil || w.f == nil {
-		return
+		return file.Sync()
 	}
 	w.flush()
-	if w.f != nil && w.f.Sync() == nil && w.f.Close() == nil && os.Rename(w.f.Name(), w.path) == nil {
+	if w.f == nil {
+		return file.Sync()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if w.f.Sync() != nil || w.f.Close() != nil {
+			w.abort()
+		}
+	}()
+	err := file.Sync()
+	<-done
+	return err
+}
+
+// publish is called only after syncTable and the main file rename.
+func (w *termWriter) publish() {
+	if w != nil && w.f != nil && os.Rename(w.f.Name(), w.path) == nil {
 		w.f = nil
 	}
 }

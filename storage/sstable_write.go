@@ -37,8 +37,8 @@ func (f *pendingTable) abort() {
 	}
 }
 
-func (ss *SSTable) publishTable(file *pendingTable, indexStart int64, blocks []blockMeta, pb *PartitionedBloom) (int64, error) {
-	if err := file.Sync(); err != nil {
+func (ss *SSTable) publishTable(file *pendingTable, terms *termWriter, indexStart int64, blocks []blockMeta, pb *PartitionedBloom) (int64, error) {
+	if err := syncTable(file, terms); err != nil {
 		return 0, err
 	}
 	info, err := file.Stat()
@@ -53,6 +53,7 @@ func (ss *SSTable) publishTable(file *pendingTable, indexStart int64, blocks []b
 		return 0, err
 	}
 	file.published = true
+	terms.publish()
 	cache := make([]BlockIndexEntry, len(blocks))
 	for i, b := range blocks {
 		cache[i] = BlockIndexEntry{LastKey: b.lastKey, BlockOffset: b.blockOffset}
@@ -147,7 +148,7 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 		return fmt.Errorf("write SSTable tail failed: %w", err)
 	}
 
-	size, err := ss.publishTable(file, indexStart, blockIdx, pb)
+	size, err := ss.publishTable(file, terms, indexStart, blockIdx, pb)
 	if err != nil {
 		return fmt.Errorf("publish SSTable: %w", err)
 	}
@@ -159,7 +160,6 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 		Size:        size,
 		MaxKeyKnown: true,
 	}
-	terms.publish()
 	ss.AddMeta(meta)
 	flushBytesWritten.Add(size)
 	flushTablesWritten.Add(1)
@@ -402,7 +402,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		return nil
 	}
 
-	size, err := ss.publishTable(file, indexStart, blockIdx, pb)
+	size, err := ss.publishTable(file, terms, indexStart, blockIdx, pb)
 	if err != nil {
 		slog.Error("failed to publish merged SSTable", "error", err)
 		return nil
@@ -418,7 +418,6 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	}
 
 	derived.publish()
-	terms.publish()
 	compactionBytesWritten.Add(size)
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", size)
 
