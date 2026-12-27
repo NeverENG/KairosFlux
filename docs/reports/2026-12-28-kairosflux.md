@@ -209,3 +209,19 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 | 新 | 1 | 9,417 | 88.4–88.8 | 190.5–212.0 | 241.2–286.1 | 15,487–15,562 | 192 |
 
 进程峰值 RSS 22.6–22.8 → 21.9–22.4 MiB。仅覆盖稳定超限请求，不能外推至成功刷新、HTTP/2 或跨机负载。通过三轮 A2A 和技能竞态测试、全量测试及 vet。复现用 `go test ./skills/selection -run '^$' -bench '^BenchmarkOversizedRefresh$/http' -benchtime=1500x -benchmem -timeout=2m`。日志位于本机 `/tmp/kf-night-1227/reject-*.log`。
+
+## 19:25 · 两个 Agent 能否共同解释并撤回一项画像判断
+
+新增 [evidence.Join](../../evidence/join.go)（`b94fd48`）。两个 Agent 分别刷新并校验自己的快照，接收方把同一业务范围内不同来源的证据归档到第三份清单。保留各源位置、完整性和原始引用。同名来源或不同窗口直接拒绝。已验证与直接多源 Capture 生成相同快照 ID。
+
+[双 Agent 联测](../../skills/selection/profile_test.go)（`01d294b`）使用两台回环 HTTP 服务、两个源库、两个独立证据库及一个组合归档。浏览和订单源使用相同本地键 event:1。固定一条浏览记录，随后只刷新订单源。判断为「Ada 是否先看过这本书，之后又购买了它」。Ben 的购买始终存在，不得补足 Ada 的证据。每轮都从组合归档重新打开初始快照并解析两条旧证据。
+
+| 订单变动 | 画像结论 | 重新解码事件 | 下游重算 | p50 / p95 / p99 ms |
+| --- | --- | ---: | --- | --- |
+| 撤回首单，仍有第二单 | 真，解释指向第二单 | 0 | 仅证明 | 19.995 / 22.968 / 26.082 |
+| 再撤回第二单 | 未知，筛选切片无法证明从未购买 | 0 | 结论与证明 | 19.915 / 22.871 / 27.828 |
+| 首单恢复 | 真，引用恢复后的新版本 | 1 | 结论与证明 | 19.991 / 21.938 / 22.853 |
+
+100 轮各 3 次变动全部通过。每次计时从版本写入开始，包含订单 Agent 的 HTTP 刷新、归档核验、跨源组合与 Tracker.Refresh。单客户端，进程峰值 RSS 约 22.8 MiB。新功能无旧版同路径对照。每次仅变更一条引用、一个画像组。画像计算与依赖增量刷新已验证，Join 仍需核对全部引用。实验使用显式统一的主体及物品字段，尚未验证异构身份归并、冲突待证与外部消费者确认。独立位置也不提供全局事务快照。
+
+复现用 `go test ./skills/selection -run '^TestCrossSourceProfile$' -count=100 -v -timeout=2m`，按状态与结论分组统计 elapsed_us。通过三轮 evidence、profile 与 selection 竞态测试、全量测试和 vet。原始日志在本机 `/tmp/kf-night-1227/join-*.log`。
