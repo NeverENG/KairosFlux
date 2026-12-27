@@ -336,6 +336,21 @@ func DecodeCurrentValue(raw []byte) (CurrentValue, bool) {
 	return CurrentValue{Seq: seq, PayloadHash: string(raw[10 : 10+n])}, true
 }
 
+// DecodeCheckedCurrent accepts only the canonical pointer written by the
+// version allocator. It checks the encoding, not the target payload.
+func DecodeCheckedCurrent(raw []byte) (CurrentValue, bool) {
+	cur, ok := DecodeCurrentValue(raw)
+	if !ok || cur.Seq == 0 || len(raw) != 10+len(cur.PayloadHash) || len(cur.PayloadHash) != sha256.Size*2 {
+		return CurrentValue{}, false
+	}
+	for _, c := range cur.PayloadHash {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return CurrentValue{}, false
+		}
+	}
+	return cur, true
+}
+
 // DecodeCheckedVersion rejects unknown or incomplete envelopes. Legacy M0
 // records have no stored digest; callers can still compare a pinned payload.
 func DecodeCheckedVersion(raw []byte) (Version, bool) {

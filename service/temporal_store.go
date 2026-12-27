@@ -1,11 +1,14 @@
 package service
 
 import (
+	"errors"
+	"math"
 	"sort"
 	"sync"
 
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/proto"
+	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
 // TemporalRawStore 是 TemporalStore 依赖的存储能力：在 KVStore（Write/Get，
@@ -58,38 +61,43 @@ func (s *TemporalStore) lockFor(logical string) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-// currentPointer 读取 logical 的 :current 指针；不存在返回 found=false。
-func (s *TemporalStore) currentPointer(logical string) (temporal.CurrentValue, bool, error) {
+var (
+	ErrInvalidCurrent    = errors.New("temporal: invalid current pointer")
+	ErrSequenceExhausted = errors.New("temporal: version sequence exhausted")
+)
+
+// 仅明确的缺键允许从首版开始。损坏的指针在对账时计为不一致，写入时拒绝分配。
+func (s *TemporalStore) currentPointer(logical string) (temporal.CurrentValue, error) {
 	raw, err := s.store.Get([]byte(temporal.CurrentStorageKey(logical)))
+	if errors.Is(err, storage.ErrKeyNotFound) {
+		return temporal.CurrentValue{}, nil
+	}
 	if err != nil {
-		// KVStore.Get 对"键不存在"与真实故障都可能到这里；区分需要
-		// storage.ErrKeyNotFound，但 TemporalStore 只依赖 KVStore 接口、不
-		// 依赖 storage 包本身（避免多一条依赖边）。约定：Get 返回非 nil error
-		// 且找不到底层类型断言时，统一当作"未找到"——与 KVServer.Get 对外
-		// 的既有约定一致（调用方以 errors.Is(err, storage.ErrKeyNotFound)
-		// 判别，这里的 store.Get 就是那同一个方法）。
-		return temporal.CurrentValue{}, false, nil
+		return temporal.CurrentValue{}, err
 	}
-	cur, ok := temporal.DecodeCurrentValue(raw)
+	cur, ok := temporal.DecodeCheckedCurrent(raw)
 	if !ok {
-		return temporal.CurrentValue{}, false, nil
+		return temporal.CurrentValue{}, ErrInvalidCurrent
 	}
-	return cur, true, nil
+	return cur, nil
 }
 
 // nextSeq 返回 logical 的下一个待分配 seq。调用方必须已持有 lockFor(logical)。
 func (s *TemporalStore) nextSeq(logical string) (uint64, error) {
+	var seq uint64
 	if v, ok := s.seqCache.Load(logical); ok {
-		return v.(uint64) + 1, nil
+		seq = v.(uint64)
+	} else {
+		cur, err := s.currentPointer(logical)
+		if err != nil {
+			return 0, err
+		}
+		seq = cur.Seq
 	}
-	cur, found, err := s.currentPointer(logical)
-	if err != nil {
-		return 0, err
+	if seq == math.MaxUint64 {
+		return 0, ErrSequenceExhausted
 	}
-	if !found {
-		return 1, nil // 第一次写：seq 从 1 起（与 RFC 示例 v...003 对应"第三次写"一致）
-	}
-	return cur.Seq + 1, nil
+	return seq + 1, nil
 }
 
 // PutVersioned 为 logical 写入一条新版本，返回分配到的 seq。writeNanos 由
@@ -306,11 +314,11 @@ func (s *TemporalStore) ReplayFingerprint(prefix string, asOfNanos int64) (Repla
 		}
 		entries = append(entries, temporal.Entry{LogicalKey: logical, Seq: latest.Seq, Payload: latest.Payload})
 
-		cur, found, err := s.currentPointer(logical)
-		if err != nil {
+		cur, err := s.currentPointer(logical)
+		if err != nil && !errors.Is(err, ErrInvalidCurrent) {
 			return ReplayResult{}, err
 		}
-		if !found || cur.Seq != latest.Seq || cur.PayloadHash != latest.PayloadHash() {
+		if cur.Seq == 0 || cur.Seq != latest.Seq || cur.PayloadHash != latest.PayloadHash() {
 			mismatches = append(mismatches, logical)
 		}
 	}

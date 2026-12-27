@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -716,5 +718,62 @@ func TestTemporalStore_PutVersionedIfConcurrentSingleWinner(t *testing.T) {
 	versions, err := ts.ListVersions(logical)
 	if err != nil || len(versions) != 1 {
 		t.Fatalf("应只落一个版本: len=%d err=%v", len(versions), err)
+	}
+}
+
+type failedHeadRead struct {
+	TemporalRawStore
+	cause error
+}
+
+func (f failedHeadRead) Get([]byte) ([]byte, error) { return nil, f.cause }
+
+func TestTemporalStoreRejectsUnsafeHead(t *testing.T) {
+	kv := setupTemporalTest(t)
+	digest := temporal.HashPayload([]byte("original"))
+	head := func(seq uint64, hash string) []byte {
+		return temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: hash})
+	}
+	for name, raw := range map[string][]byte{
+		"truncated":   {0xff},
+		"zero":        head(0, digest),
+		"overflow":    head(math.MaxUint64, digest),
+		"trailing":    append(head(1, digest), 0),
+		"badHash":     head(1, "z"+digest[1:]),
+		"shortHash":   head(1, "ab"),
+		"readFailure": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := NewTemporalStore(kv).PutVersioned(name, []byte("original"), 1, "", 0); err != nil {
+				t.Fatal(err)
+			}
+			key := []byte(temporal.VersionStorageKey(name, 1))
+			before, err := kv.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var store TemporalRawStore = kv
+			cause := errors.New("head read failed")
+			if raw == nil {
+				store = failedHeadRead{kv, cause}
+			} else if err := kv.Write(Command{Type: CommandPut, Key: []byte(temporal.CurrentStorageKey(name)), Value: raw}); err != nil {
+				t.Fatal(err)
+			}
+			ts := NewTemporalStore(store)
+			if seq, ok, err := ts.PutVersionedIf(name, 0, []byte("new"), 2, "", 0); err == nil || ok || seq != 0 {
+				t.Errorf("unsafe conditional append: %d %v %v", seq, ok, err)
+			}
+			if seq, err := ts.PutVersioned(name, []byte("new"), 3, "", 0); err == nil || seq != 0 || (raw == nil && !errors.Is(err, cause)) {
+				t.Errorf("unsafe append: %d %v", seq, err)
+			}
+			if after, err := kv.Get(key); err != nil || string(before) != string(after) {
+				t.Errorf("lost original version: %v", err)
+			}
+		})
+	}
+	ts := NewTemporalStore(kv)
+	ts.seqCache.Store("cached", uint64(math.MaxUint64))
+	if _, err := ts.PutVersioned("cached", nil, 1, "", 0); err == nil {
+		t.Fatal("cached sequence wrapped")
 	}
 }
