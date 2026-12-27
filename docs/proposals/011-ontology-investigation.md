@@ -139,4 +139,46 @@ if err != nil {
 
 `report.ChangedRoles` 包含证据槽变化的角色，`Rechecked` 统计实际重新判断的别名。替换一个来源会复查该角色的订阅，独立角色保留。事件修订按分组复查，覆盖声明变化也会复查没有任何事件的已归因对象。下游传播由 Dependency 按字段决定。身份更新可以保持同一事件快照 ID，消费者不能仅凭 Graph.SnapshotID 跳过刷新。
 
-Tracker 是进程内不可变分支。规则由可信调用方提供，能访问事件快照，须在授权范围内执行。外部轮询、持久化订阅、跨进程投递与确认由应用管理。取消或规则报错不会发布部分结果，调用方已知有更新但未成功验证时应暂停使用旧结论。详见[撤回与并发分支联测](../../semantic/attribution_track_test.go)。
+Tracker 是进程内不可变分支。规则由可信调用方提供，能访问事件快照，须在授权范围内执行。外部轮询、当前订阅版本的发布、跨进程投递与确认由应用管理。取消或规则报错不会发布部分结果，调用方已知有更新但未成功验证时应暂停使用旧结论。详见[撤回与并发分支联测](../../semantic/attribution_track_test.go)。
+
+### 重启后接续归因与撤回
+
+如果付款证明需要在第二天继续使用，应保存本次订阅所依赖的两条证据链。一次身份修订就能让付款失去归属，即使付款记录没有任何改变。用 `Tracker.Save` 返回的清单 ID 标识这次决策。单独保存事件快照 ID 无法区分这些情况。
+
+```go
+id, err := current.Save(ctx, checkpoints)
+if err != nil {
+    return err
+}
+// 将 id 与消费者已确认的版本一起保存在应用自己的持久化状态中。
+
+restored, err := attribution.Restore(ctx, checkpoints, id, attribution.Bindings{
+    Model:      model,
+    Definition: paymentDefinition,
+    Base:       endpoints,
+    Events:     payments,
+    Studies:    authorizedStudies,
+}, rule)
+if err != nil {
+    return err
+}
+before, err := restored.Explain("payment")
+if err != nil {
+    return err
+}
+next, impact, err := restored.Refresh(ctx, restored.Ontology(), revisedPayments)
+if err != nil {
+    return err
+}
+if proof, ok := impact.Withdrawn["payment"]; ok && proof == before.Proof {
+    // 仅撤回仍引用该证明的旧决策，避免误删后续已修订的决定。
+}
+```
+
+- 保存时先固定 Ontology、Profile 和依赖图，最后发布包含查询、两份快照 ID 和三个子检查点 ID 的不可变清单。失败后可能留下可复用的子记录。清单含业务标识和查询条件，归档须受访问控制。
+- 调用方保留端点、事件与各域的证据档案。Base 或 Events 留空时从清单所在档案读取。Studies 按来源域提供有权访问的历史研究。恢复只读本地提供的档案，不联系在线 Agent。已验证的研究丢失时会报错，未完成的请求仍为待证，不能用较新的材料悄悄替换历史结论。
+- 仅接收可信清单 ID。恢复按原顺序提供规则，模型、事件解码器和规则语义改变时更新各自修订号。恢复会校验身份路径与字段投影，重建分组路由和订阅边，复用规则输出，不重跑事件解码和规则求值。
+- 同一研究从不同进程重开，按端点快照、能力声明、研究 ID、证据快照和验证状态判断变化。事件补发仍会生成新证明。只推进事件时沿用 `restored.Ontology()`，身份有变化时传入新版视图。
+- 恢复说明历史决定当时的依据。采取新行动前还需要核对更新和权限。清单未记录未投递的撤回消息，应用若需可靠投递，应至少保留前后两个版本及消费进度。
+
+见[跨进程重放、补证、撤回和补发联测](../../semantic/attribution_replay_test.go)。

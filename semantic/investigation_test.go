@@ -15,8 +15,13 @@ var ownership = semantic.Predicate{Left: member, Right: account, Role: "owner"}
 
 func publish(t testing.TB, domain, variant string, role semantic.Predicate) semantic.Provider {
 	t.Helper()
-	ctx := context.Background()
 	s, a := bridge(t, domain, variant, 2)
+	return serveStudy(t, s, a, domain, role)
+}
+
+func serveStudy(t testing.TB, s semantic.Study, a evidence.Archive, domain string, role semantic.Predicate) semantic.Provider {
+	t.Helper()
+	ctx := context.Background()
 	skills, err := identity.Publish(ctx, s, role)
 	if err != nil {
 		t.Fatal(err)

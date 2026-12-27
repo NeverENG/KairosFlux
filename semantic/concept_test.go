@@ -21,6 +21,11 @@ func dataset(t testing.TB, domain, variant string) (*evidence.Snapshot, evidence
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return datasetIn(t, db, domain, variant), db
+}
+
+func datasetIn(t testing.TB, db *kf.Engine, domain, variant string) *evidence.Snapshot {
+	t.Helper()
 	source := func(name string) evidence.Source {
 		return evidence.Source{Cut: evidence.Cut{Name: name, Position: "v1", Complete: true}, Reader: db}
 	}
@@ -79,17 +84,22 @@ func dataset(t testing.TB, domain, variant string) (*evidence.Snapshot, evidence
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap, db
+	return snap
 }
 
 func bridge(t testing.TB, domain, variant string, limit int) (semantic.Study, evidence.Archive) {
 	t.Helper()
 	snap, db := dataset(t, domain, variant)
+	return studyIn(t, db, snap, domain, limit), db
+}
+
+func studyIn(t testing.TB, db evidence.Archive, snap *evidence.Snapshot, domain string, limit int) semantic.Study {
+	t.Helper()
 	study, err := semantic.KV().Investigate(context.Background(), db, snap, domain, 5, belief.Policy{MinDiscovery: 5, MinValidation: 3}, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return study, db
+	return study
 }
 
 func TestConcept(t *testing.T) {
