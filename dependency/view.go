@@ -149,7 +149,7 @@ func (v *View) Get(id, name string) ([]byte, bool) {
 		return nil, false
 	}
 	v.reads[Read{Output, id, name}] = true
-	return field(v.g.nodes[j].Values, name)
+	return field(v.g.nodes.at(j).Values, name)
 }
 
 // Observe traces a one-shot decision against this immutable graph. The
@@ -158,7 +158,7 @@ func (g *Graph) Observe(fn func(*View) error) ([]Read, error) {
 	if g == nil || fn == nil {
 		return nil, ErrInvalid
 	}
-	v := &View{g: g, index: len(g.nodes), reads: map[Read]bool{}}
+	v := &View{g: g, index: len(g.rules), reads: map[Read]bool{}}
 	if err := fn(v); err != nil {
 		return nil, err
 	}

@@ -41,7 +41,11 @@ func (g *Graph) Save(ctx context.Context, a evidence.Archive) (string, error) {
 		return "", err
 	}
 	c := g.signature()
-	c.Nodes = g.nodes
+	// v1 stores one flat array in rule order, including [] for zero rules.
+	c.Nodes = make([]node, 0, len(g.rules))
+	for _, page := range g.nodes {
+		c.Nodes = append(c.Nodes, page...)
+	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -98,6 +102,7 @@ func Restore(ctx context.Context, a evidence.Reader, id string, in Input, rules 
 		return nil, ErrInvalid
 	}
 	for i, n := range c.Nodes {
+		g.nodes.set(i, n)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -116,6 +121,5 @@ func Restore(ctx context.Context, a evidence.Reader, id string, in Input, rules 
 			g.subscribers[r] = append(g.subscribers[r], i)
 		}
 	}
-	g.nodes = c.Nodes
 	return g, nil
 }

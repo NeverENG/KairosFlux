@@ -29,7 +29,7 @@ type Graph struct {
 	facts       facts
 	rules       []Rule
 	order       map[string]int
-	nodes       []node
+	nodes       nodePages
 	subscribers map[Read][]int
 }
 
@@ -51,14 +51,14 @@ func (g *Graph) Get(id, name string) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	return field(g.nodes[i].Values, name)
+	return field(g.nodes.at(i).Values, name)
 }
 func (g *Graph) Reads(id string) []Read {
 	i, ok := g.order[id]
 	if !ok {
 		return nil
 	}
-	return slices.Clone(g.nodes[i].Reads)
+	return slices.Clone(g.nodes.at(i).Reads)
 }
 
 // Subscribers returns direct readers in evaluation order. Their downstream
@@ -77,7 +77,7 @@ func prepare(in Input, rules []Rule) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Graph{facts: f, rules: slices.Clone(rules), order: map[string]int{}, nodes: make([]node, len(rules)), subscribers: map[Read][]int{}}
+	g := &Graph{facts: f, rules: slices.Clone(rules), order: map[string]int{}, nodes: newNodePages(len(rules)), subscribers: map[Read][]int{}}
 	for i, r := range rules {
 		_, duplicate := g.order[r.ID]
 		if duplicate || !valid(r.ID) || !valid(r.Revision) || r.Eval == nil {
@@ -98,7 +98,7 @@ func Build(ctx context.Context, in Input, rules ...Rule) (*Graph, error) {
 		if err != nil {
 			return nil, err
 		}
-		g.nodes[i] = n
+		g.nodes.set(i, n)
 		for _, r := range n.Reads {
 			g.subscribers[r] = append(g.subscribers[r], i)
 		}
@@ -246,10 +246,13 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 	if err := g.seeds(f, delta, emit); err != nil {
 		return nil, Report{}, err
 	}
-	report := Report{Before: g.SnapshotID(), After: next.SnapshotID(), Reused: len(g.nodes)}
+	report := Report{Before: g.SnapshotID(), After: next.SnapshotID(), Reused: len(g.rules)}
 	if len(q) > 0 {
 		next.nodes = slices.Clone(g.nodes)
 	}
+	// The queue pops in topological order. New work can only follow the
+	// current rule, so after leaving a page we will never write it again.
+	writable := -1
 	rewired := false
 	for len(q) > 0 {
 		i := heap.Pop(&q).(int)
@@ -257,8 +260,13 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 		if err != nil {
 			return nil, Report{}, err
 		}
-		old := g.nodes[i]
-		next.nodes[i] = n
+		old := g.nodes.at(i)
+		page := i / nodesPerPage
+		if page != writable {
+			next.nodes[page] = slices.Clone(g.nodes[page])
+			writable = page
+		}
+		next.nodes.set(i, n)
 		if !slices.Equal(n.Reads, old.Reads) {
 			if !rewired {
 				next.subscribers = maps.Clone(g.subscribers)
