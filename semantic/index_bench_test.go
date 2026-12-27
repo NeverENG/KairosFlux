@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ChronoBrew/KairosFlux/internal/benchdata"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
@@ -99,8 +100,28 @@ func benchmarkSelection(b *testing.B, count int) {
 			}
 			b.ReportAllocs()
 			var s storage.ProbeStats
+			// Separate the first index lookup from repeated reads. OS cache
+			// state is uncontrolled. Don't add clock probes to the hot watch.
+			var first, subsequent time.Duration
 			for b.Loop() {
+				if mode == "watch" {
+					s = read()
+					continue
+				}
+				start := time.Now()
 				s = read()
+				elapsed := time.Since(start)
+				if first == 0 {
+					first = elapsed
+				} else {
+					subsequent += elapsed
+				}
+			}
+			if mode == "select" {
+				b.ReportMetric(first.Seconds()*1000, "first-ms")
+				if b.N > 1 {
+					b.ReportMetric(subsequent.Seconds()*1000/float64(b.N-1), "repeat-ms")
+				}
 			}
 			b.ReportMetric(float64(s.BlocksRead), "candidate-blocks/op")
 			b.ReportMetric(float64(s.AnchorBlocks), "anchor-blocks/op")
