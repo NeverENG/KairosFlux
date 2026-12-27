@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/ChronoBrew/KairosFlux/a2a"
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -34,6 +35,7 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 	}
 	gate := make(chan struct{}, 1)
 	var last *evidence.Snapshot
+	var published []evidence.Ref
 	return a2a.Skill{ID: SkillID, Name: "Refresh selection", Description: "Refresh the configured selection for a fixed evidence scope. Returns a snapshot reference.", Tags: []string{"semantic", "evidence"},
 		Run: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var req request
@@ -53,6 +55,11 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 			if len(source.Refs) > maxRows {
 				return nil, ErrTooManyRows
 			}
+			// The watch and scope are fixed. Compare every ordered pin (including
+			// sequence and hash) after a fresh read, before serializing the manifest.
+			if last != nil && slices.Equal(source.Refs, published) {
+				return receipt{last.ID()}, ctx.Err()
+			}
 			refs, err := json.Marshal(source.Refs)
 			if err != nil {
 				return nil, err
@@ -67,6 +74,7 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 			if err != nil {
 				return nil, err
 			}
+			published = source.Refs
 			last = next
 			return receipt{next.ID()}, nil
 		}}, nil

@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/a2a"
@@ -83,4 +87,82 @@ func TestHTTPRefreshAndRetraction(t *testing.T) {
 	if err != nil || string(payload) != `{"ref":"M0"}` {
 		t.Fatal(err, string(payload))
 	}
+}
+
+// Keep the same key and matching token while changing the supporting version.
+// A response may overlap a commit, but cannot predate an acknowledged write.
+func TestRefreshConcurrentRevisions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	idx, err := semantic.KV().Index("profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir(), Projection: idx.Projection()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	archive, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	watch, err := idx.Watch(db, semantic.Filter{Contains: []string{"M0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := evidence.Scope{Name: "mixed", Until: 100}
+	skill, err := Skill(watch, archive, scope, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := a2a.NewHandler("http://localhost", "mix", "test", skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	var committed atomic.Uint64
+	payload := func(n uint64) string { return fmt.Sprintf(`{"ref":"M0","revision":%d}`, n) }
+	write := func(n uint64) {
+		seq, err := db.PutVersioned("p:0", []byte(payload(n)), int64(n), "test", 1)
+		if err != nil || seq != n {
+			t.Errorf("commit %d got %d %v", n, seq, err)
+			return
+		}
+		committed.Store(n)
+	}
+	read := func() {
+		minSeq := committed.Load()
+		s, err := Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pin, ok := s.Sources()["profiles"].Lookup("p:0")
+		if !ok || pin.Seq < minSeq {
+			t.Errorf("stale %v after %d", pin, minSeq)
+			return
+		}
+		v, err := s.Resolve(pin)
+		if err != nil || string(v) != payload(pin.Seq) {
+			t.Errorf("mixed payload at %d: %s %v", pin.Seq, v, err)
+		}
+	}
+	write(1)
+	for round := range 16 {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 38 {
+			wg.Go(func() { <-start; read() })
+		}
+		wg.Go(func() { <-start; write(uint64(2*round + 2)); write(uint64(2*round + 3)) })
+		close(start)
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+	}
+	read()
 }
