@@ -22,6 +22,8 @@
 
 [Ontology and investigation (Chinese)](docs/proposals/011-ontology-investigation.md) · Discover agent capabilities, investigate business roles and revisit conclusions when evidence changes.
 
+[Semantic index (Chinese)](docs/proposals/012-semantic-index.md) · Project row signatures into SSTable bit columns, verify visible versions and reuse immutable table prefixes.
+
 **KairosFlux is the time-series and research-memory layer for the QuantScore researcher agent and the QuantBrew quantitative engine.** It durably stores market data, versioned research records, and backtest evidence so a researcher can inspect what was known at a past point in time, with attributable writes instead of memory living only in an agent chat. The default is a standalone Go database (WAL + LSM); distributed paths are optional.
 
 | System | Responsibility |
