@@ -54,3 +54,62 @@ python3.14 -m venv /tmp/kairosflux-a2a-client
 使用 [A2A 1.0 HTTP+JSON](https://a2a-protocol.org/latest/specification/) 的 Agent Card 与 SendMessage 子集。每个请求只接受一个结构化 Part，最多 64 KiB。data.skill 和 data.input 是本项目的路由约定。结果以 ROLE_AGENT Message 返回，不创建 Task，不支持流、推送、任务恢复或消息去重。contextId 仅用于关联。
 
 在自己的装配入口创建 a2a.Skill，提供 ID、Name、Description、Tags、Run，调用 a2a.NewHandler(baseURL, name, description, skills...)。Run 接收 context.Context 和 json.RawMessage，返回可编码的结果。参数错误返回 a2a.ErrInvalidInput，其他错误不会向请求方透传。回调需并发安全。当前示例只适合无副作用的读操作，增加写技能前需要定义授权、重试和幂等语义。参考 [非量化 echo 测试](../../a2a/handler_test.go) 和[本地装配](../../cmd/kairosflux-a2a/main.go)。
+
+## 按订阅向另一个进程交付画像撤回
+
+客服提醒 Agent 已看到一笔付款。随后两份身份依据不再一致，旧归属需要撤回。几分钟后业务重新核实，归属恢复原样。如果提醒 Agent 在这段时间离线，只拉取最新结论，就会漏掉中间的撤回。用 [changes](../../skills/changes) 可以逐次读取已经发布的变更。它是可选的 Go 技能，默认的只读因子服务没有注册它。
+
+先用[跨进程联测](../../semantic/attribution_remote_test.go)复现。测试启动回环 HTTP 服务，另起进程，把收到的变更批次写入消费者自己的临时 KairosFlux。第一次运行在写入撤回后、确认之前退出。第二次从同一目录重开，核对重复交付并继续到恢复版本。消费进程不需要源库或身份档案的路径。
+
+```sh
+go test ./semantic -run '^TestRemoteAttribution(Scope)?$' -count=1 -v
+```
+
+### 在服务端固定权限范围
+
+先按 [KFP 011](../proposals/011-ontology-investigation.md#多个消费者同时追赶) 绑定具有历史档案访问权限的 reader。每个消费者用一个固定的、全局唯一的订阅名，订阅名同时是该 Feed 的消费者名。变更租户、分支或业务约定时应分配新名字。对外的别名必须由应用选定，避免把真实账号、联系方式等直接写进别名。
+
+```go
+skill, err := changes.Skill(reader, "store/reminders", 128)
+if err != nil {
+    return nil, err
+}
+skill, err = a2a.Limit(skill, 8)
+if err != nil {
+    return nil, err
+}
+return a2a.NewHandler(baseURL, "billing", "付款画像变更", skill)
+```
+
+将返回的 handler 挂在已认证、只允许该消费者访问的路由。宿主负责 TLS 和授权，订阅名与回执本身不能证明调用者身份。同一订阅的读取与确认在一个实例内串行，其他订阅可独立推进。变更权限时取消 reader 的权限上下文。已经进入底层条件写的确认可能成功，需要再次读取确定进度。
+
+### 消费者先落地再确认
+
+```go
+d, err := changes.Next(ctx, client, baseURL, "store/reminders")
+if err != nil || d == nil {
+    return err
+}
+// applyOnce 由应用实现。在同一个事务中按订阅和序号去重、撤回旧证明、
+// 应用新状态。重复到达时核对同序号的批次内容一致。
+if err := applyOnce(ctx, d.Batch); err != nil {
+    return err
+}
+advanced, err := d.Ack(ctx)
+if err != nil || !advanced {
+    // 下一轮重新 Next。确认响应可能丢失，不能据此回滚已提交的本地效果。
+    return err
+}
+return nil
+```
+
+| 收到的内容 | 应用动作 |
+| --- | --- |
+| `Withdrawn` 非空 | 撤回这个别名下对应旧证明支持的归属。新状态也在同一批内 |
+| `pending` 或 `conflicting` | 阻止继续沿用旧身份判断。没有付款真值 |
+| `corroborated` 且 `Value=unknown` | 身份已确认，付款依据仍不足。不能解释为未付款 |
+| `Changes` 为空的有效批次 | 仍按序确认。只有 `Next` 返回 nil 且没有错误才表示当前追平 |
+
+技能标识为 `kairosflux.attribution.changes.v1`。读取的 input 是 `{"subscription":"store/reminders","action":"next"}`，返回的 batch 内序号为十进制字符串。确认的 input 带同一订阅名、`action=ack` 和本次响应的 receipt。服务端只允许确认已发出的那一个版本，不能指定目标序号。重复、过期或实例重启前的回执不会推进新版本。多实例部署需把一次读取和确认路由到同一个实例，切换后重新读取。跨实例的最终进度依赖共享日志的条件写。
+
+归属可能回到同一个 checkpoint，不能单用 checkpoint 去重。批次给出别名、身份状态、真值、覆盖情况、当前证明及需撤回的旧证明标识。查询原始依据仍需在获授权的档案中按 checkpoint 恢复并调用 Explain。交付至少一次，跨库副作用由消费者协调。当前每批有服务端条数上限和 56 KiB JSON 上限，超限整批返回 `a2a.ErrResultLimit`，没有部分确认。需调整上限或将大订阅拆分后重新建立消费起点。
