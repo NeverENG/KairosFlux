@@ -49,6 +49,10 @@ func TestOfflineCut(t *testing.T) {
 		return s
 	}
 	old := capture(b, a)
+	joined, err := Join(ctx, archive, capture(a), capture(b))
+	if err != nil || joined.ID() != old.ID() {
+		t.Fatal("joining independent cuts changed identity", err)
+	}
 	if capture(a, b).ID() != old.ID() {
 		t.Fatal("order affected identity")
 	}
@@ -152,5 +156,41 @@ func TestAdvanceRequiresNewPinsEvenForKnownContent(t *testing.T) {
 	full, err := Capture(ctx, db, s.Scope(), src)
 	if err != nil || revised.ID() != full.ID() {
 		t.Fatal(err)
+	}
+}
+
+func TestJoinCanonicalCuts(t *testing.T) {
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scope := Scope{Name: "profile", Until: 10}
+	a := Source{Cut: Cut{Name: "a", Position: "1", Complete: true}}
+	b := Source{Cut: Cut{Name: "b", Position: "7"}}
+	capture := func(scope Scope, sources ...Source) *Snapshot {
+		t.Helper()
+		s, err := Capture(t.Context(), db, scope, sources...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	left, right := capture(scope, a), capture(scope, b)
+	direct := capture(scope, a, b)
+	joined, err := Join(t.Context(), db, right, left)
+	if err != nil || joined.ID() != direct.ID() || joined.Complete() || !joined.Sources()["a"].Complete() {
+		t.Fatal(joined, err)
+	}
+	other := capture(Scope{Name: "profile", Until: 11}, b)
+	for _, parts := range [][]*Snapshot{nil, {nil}, {left, nil}, {left, left}, {left, other}, {left, new(Snapshot)}} {
+		if got, err := Join(t.Context(), db, parts...); got != nil || !errors.Is(err, ErrInvalid) {
+			t.Fatal(got, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := Join(ctx, db, left, right); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal(got, err)
 	}
 }
