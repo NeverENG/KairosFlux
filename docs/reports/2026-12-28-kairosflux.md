@@ -307,3 +307,9 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 在临时单机库写入首版，再新建时态服务清空版本缓存。用同一测试比较 `34c07d0` 与本轮修复。修复前，截断指针、零序号、注入读取失败三种情形均实际覆盖了首版证据，旧快照引用的同一版本号可能读取到另一份内容。现在只有明确缺键才允许从 1 分配。普通追加与条件追加在上述三种情形、尾随字节、摘要长度或字符异常、序号耗尽这七种情况下均拒绝写入，逐字节核对首版完整。另测缓存序号耗尽，阻止回绕至 0。对账仍报告损坏指针。
 
 复现用 `go test ./service -run TestTemporalStoreRejectsUnsafeHead -count=3`。三轮通过，时态、重放与检查点定向竞态两轮、全库测试与 vet 通过，详见本机 `/tmp/kf-night-1227/pointer-*.log`。本轮只检查指针格式、序号和上层可见错误。仍需处理 SSTable 点查把读失败折叠成未命中、指针缺失或指向旧版本时已有版本键的保护。未对每次写入增加全历史扫描。
+
+### 20:26 · 区分空值和撤回
+
+用两个已落 SSTable 的普通 KV 键，一条改写为非 nil 的零字节值，一条删除。修复前（`798c561`）点查仍能看到空值，但原始和业务扫描均返回 0 行，检查点重写 WAL 后重启，点查也报缺键。原因是拷贝空值时丢失了空切片与 nil 的区别。改用 `bytes.Clone` 后，内存、WAL 重启、再刷盘重启三个阶段，两条扫描路径均只返回空值键，点查也正确区分空值和墓碑。画像采集据此可以区分明确留空与记录消失。此前已重写为墓碑的历史空值不能凭空恢复。
+
+`go test ./service -run TestCheckpointEmptyValueAndDeletion -count=10` 通过，`go test -race ./storage ./service -run 'ScanRange|Checkpoint|SnapshotLive' -count=3 -timeout=3m`、全库测试与 vet 通过。原始日志在本机 `/tmp/kf-night-1227/empty-*.log`。多表扫描竞态进程采样 RSS 一度达到 10.6 GiB，包含竞态检测开销。下一步分离测量普通构建下小表迭代器的缓冲分配。
