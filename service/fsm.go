@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -73,7 +74,13 @@ func NewKVServerWithConfig(cfg *config.GlobalConfig) (*KVServer, error) {
 // ——kairosflux 引擎（仓库根 kairosflux.go）为每个实例构造独立数据目录时用
 // 它，WAL 打开失败以 error 返回而不是 panic（嵌入方可以选择如何处理）。
 func newKVServer(cfg *config.GlobalConfig) (*KVServer, error) {
+	return NewKVServerWithProjection(cfg, storage.Projection{})
+}
+
+// NewKVServerWithProjection installs the projection before WAL replay.
+func NewKVServerWithProjection(cfg *config.GlobalConfig, p storage.Projection) (*KVServer, error) {
 	opts := storage.OptionsFromConfig(cfg)
+	opts.Projection = p
 	opts.NewCollector = func() storage.Collector { return &fold.Stream{} }
 	kv := &KVServer{
 		storage: storage.NewEngine(opts),
@@ -453,3 +460,8 @@ func EncodeCommand(cmd Command) ([]byte, error) {
 
 // Derived looks up an optional digest-checked compaction result.
 func (k *KVServer) Derived(id [32]byte) ([]byte, bool) { return k.storage.Derived(id) }
+
+// LookupTerms reads one pinned physical view of the configured projection.
+func (k *KVServer) LookupTerms(ctx context.Context, revision string, terms ...string) ([]storage.LogEntry, storage.ProbeStats, error) {
+	return k.storage.LookupTerms(ctx, revision, terms...)
+}

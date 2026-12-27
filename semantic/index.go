@@ -1,0 +1,158 @@
+package semantic
+
+import (
+	"context"
+	"encoding/binary"
+	"slices"
+
+	"github.com/ChronoBrew/KairosFlux/belief"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
+	"github.com/ChronoBrew/KairosFlux/storage"
+)
+
+// Index adapts one versioned database to the same scalar vocabulary used by
+// Discover. The source is a logical namespace, not the version's writer ID.
+type Index struct {
+	model            Model
+	source, revision string
+}
+
+func (m Model) Index(source string) (Index, error) {
+	if m.Decode == nil || !valid(m.Revision) || !valid(source) {
+		return Index{}, belief.ErrInvalid
+	}
+	return Index{m, source, term("kf:semantic-index:1", source, m.Revision)}, nil
+}
+
+// Length framing keeps arbitrary paths, tokens and model names distinct.
+func term(parts ...string) string {
+	var b []byte
+	for _, s := range parts {
+		b = binary.AppendUvarint(b, uint64(len(s)))
+		b = append(b, s...)
+	}
+	return string(b)
+}
+
+func (i Index) Projection() storage.Projection {
+	return storage.Projection{
+		Revision: i.revision,
+		Terms: func(k, v []byte, emit func(string)) error {
+			logical, seq, ok := temporal.ParseVersionStorageKey(string(k))
+			if !ok || seq == 0 {
+				return nil
+			}
+			record, ok := temporal.DecodeCheckedVersion(v)
+			if !ok {
+				return evidence.ErrEvidence
+			}
+			f, attrs, err := i.model.decode(i.source, logical, record.Payload)
+			if err != nil {
+				return err
+			}
+			emit(term("family", f.Template))
+			for path, a := range attrs {
+				if a.Token == "" {
+					continue
+				}
+				emit(term("at", path, a.Token))
+				emit(term("any", a.Token))
+			}
+			return nil
+		},
+		Anchor: func(k []byte) string {
+			logical, _, _ := temporal.ParseVersionStorageKey(string(k))
+			return temporal.CurrentStorageKey(logical)
+		},
+		Visible: func(k, v, anchor []byte) (bool, error) {
+			_, seq, ok := temporal.ParseVersionStorageKey(string(k))
+			if !ok || seq == 0 || anchor == nil {
+				return false, nil
+			}
+			head, ok := temporal.DecodeCurrentValue(anchor)
+			if !ok || head.Seq == 0 {
+				return false, evidence.ErrEvidence
+			}
+			if seq != head.Seq {
+				return false, nil
+			}
+			record, ok := temporal.DecodeCheckedVersion(v)
+			if !ok || head.PayloadHash != record.PayloadHash() {
+				return false, evidence.ErrEvidence
+			}
+			return true, nil
+		},
+	}
+}
+
+type IndexedReader interface {
+	evidence.Reader
+	LookupTerms(context.Context, string, ...string) ([]storage.LogEntry, storage.ProbeStats, error)
+}
+
+// Filter is conjunctive. Contains needs no field names. Equal uses canonical
+// paths (including key segments); all conditions must hold on the same row.
+type Filter struct {
+	Template string
+	Equal    map[string]string
+	Contains []string
+}
+
+func (f Filter) terms() ([]string, error) {
+	var out []string
+	if f.Template != "" {
+		if !valid(f.Template) {
+			return nil, belief.ErrInvalid
+		}
+		out = append(out, term("family", f.Template))
+	}
+	for path, v := range f.Equal {
+		if !valid(path) || !valid(v) {
+			return nil, belief.ErrInvalid
+		}
+		out = append(out, term("at", path, v))
+	}
+	for _, v := range f.Contains {
+		if !valid(v) {
+			return nil, belief.ErrInvalid
+		}
+		out = append(out, term("any", v))
+	}
+	if len(out) == 0 {
+		return nil, belief.ErrInvalid
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// Select returns exact current pins ready for Capture or Snapshot.Advance.
+// A filtered result cannot assert completeness of the whole source.
+func (i Index) Select(ctx context.Context, db IndexedReader, position string, f Filter) (evidence.Source, storage.ProbeStats, error) {
+	if db == nil || !valid(position) || i.revision == "" {
+		return evidence.Source{}, storage.ProbeStats{}, belief.ErrInvalid
+	}
+	terms, err := f.terms()
+	if err != nil {
+		return evidence.Source{}, storage.ProbeStats{}, err
+	}
+	rows, stats, err := db.LookupTerms(ctx, i.revision, terms...)
+	if err != nil {
+		return evidence.Source{}, stats, err
+	}
+	cut := evidence.Cut{Name: i.source, Position: position, Refs: make([]evidence.Ref, 0, len(rows))}
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return evidence.Source{}, stats, err
+		}
+		key, seq, ok := temporal.ParseVersionStorageKey(string(row.Key))
+		v, decoded := temporal.DecodeCheckedVersion(row.Value)
+		if !ok || !decoded || seq == 0 {
+			return evidence.Source{}, stats, evidence.ErrEvidence
+		}
+		pin := evidence.Pin(key, seq, v.Payload)
+		pin.Source = i.source
+		cut.Refs = append(cut.Refs, pin)
+	}
+	return evidence.Source{Cut: cut, Reader: db}, stats, nil
+}

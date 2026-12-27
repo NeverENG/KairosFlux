@@ -62,10 +62,13 @@ import (
 	"github.com/ChronoBrew/KairosFlux/proto"
 	"github.com/ChronoBrew/KairosFlux/service"
 	"github.com/ChronoBrew/KairosFlux/service/ingesthook"
+	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
 // Options 是 Engine 的唯一构造参数（NewEmbedded/Open/Serve 三形态共用）。
 type Options struct {
+	// Projection is an optional deterministic index over physical records.
+	Projection storage.Projection
 	// DataDir 是数据目录（WAL 与 SSTable 的落盘处）。必填。
 	DataDir string
 
@@ -250,7 +253,7 @@ func newEngine(opts Options, requireDir bool) (*Engine, error) {
 		config.WithMaxRSSMb(opts.MaxRSSMb),
 	)
 
-	kv, err := service.NewKVServerWithConfig(cfg)
+	kv, err := service.NewKVServerWithProjection(cfg, opts.Projection)
 	if err != nil {
 		return nil, fmt.Errorf("kairosflux: 打开存储失败: %w", err)
 	}
@@ -523,4 +526,9 @@ func (e *Engine) Derived(id [32]byte) ([]byte, bool) { return e.kv.Derived(id) }
 // CurrentVersion reads the published version and checks the pointer digest.
 func (e *Engine) CurrentVersion(logical string) (Version, bool, error) {
 	return e.kv.CurrentVersion(logical)
+}
+
+// LookupTerms is the embedded read surface for an opt-in storage projection.
+func (e *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]storage.LogEntry, storage.ProbeStats, error) {
+	return e.kv.LookupTerms(ctx, revision, terms...)
 }
