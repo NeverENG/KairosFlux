@@ -516,3 +516,6 @@ func (w engineReadWriter) ListPrefix(prefix string, asOfNanos int64) ([]proto.Wr
 func (e *Engine) PutVersionedIf(logical string, expectedSeq uint64, payload []byte, writeNanos int64, source string, schemaVersion uint32) (uint64, bool, error) {
 	return e.temporal.PutVersionedIf(logical, expectedSeq, payload, writeNanos, source, schemaVersion)
 }
+
+// Derived looks up an optional digest-checked compaction result.
+func (e *Engine) Derived(id [32]byte) ([]byte, bool) { return e.kv.Derived(id) }
