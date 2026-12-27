@@ -1,0 +1,252 @@
+// Package evidence seals explicit source cuts into portable, content-addressed
+// snapshots. Cursors are opaque assertions by adapters, never a global clock.
+package evidence
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
+)
+
+type Version = temporal.Version
+type Reader interface {
+	GetVersion(string, uint64) (Version, bool, error)
+}
+
+// Archive is a trusted local version store. Reserve kf:evidence:v1: for this package.
+type Archive interface {
+	Reader
+	PutVersionedIf(string, uint64, []byte, int64, string, uint32) (uint64, bool, error)
+}
+
+type Ref struct {
+	Key         string
+	Seq         uint64
+	PayloadHash string
+	Source      string
+}
+
+func Pin(key string, seq uint64, payload []byte) Ref {
+	return Ref{Key: key, Seq: seq, PayloadHash: temporal.HashPayload(payload)}
+}
+
+// Scope names a stable selection contract and a half-open business interval.
+type Scope struct {
+	Name        string
+	From, Until int64
+}
+
+// Complete asserts coverage of the entire scope for this source.
+type Cut struct {
+	Name, Position string
+	Complete       bool
+	Refs           []Ref
+}
+
+type Source struct {
+	Cut
+	Reader Reader
+}
+
+type manifest struct {
+	Format int
+	Scope  Scope
+	Cuts   []Cut
+}
+
+// Snapshot owns verified copies. Neither an archive nor live readers are needed
+// after opening. Payloads shared by different revisions occupy one entry.
+type Snapshot struct {
+	id     string
+	m      manifest
+	blocks map[string][]byte
+}
+
+func (s *Snapshot) ID() string   { return s.id }
+func (s *Snapshot) Scope() Scope { return s.m.Scope }
+func (s *Snapshot) Cuts() []Cut {
+	cuts := slices.Clone(s.m.Cuts)
+	for i := range cuts {
+		cuts[i].Refs = slices.Clone(cuts[i].Refs)
+	}
+	return cuts
+}
+
+// Resolve requires membership, even when another pin has the same content.
+func (s *Snapshot) Resolve(r Ref) ([]byte, error) {
+	i, ok := slices.BinarySearchFunc(s.m.Cuts, r.Source, func(c Cut, k string) int { return cmp.Compare(c.Name, k) })
+	if ok {
+		refs := s.m.Cuts[i].Refs
+		j, found := slices.BinarySearchFunc(refs, r.Key, func(p Ref, k string) int { return cmp.Compare(p.Key, k) })
+		if found && refs[j] == r {
+			return bytes.Clone(s.blocks[r.PayloadHash]), nil
+		}
+	}
+	return nil, ErrEvidence
+}
+
+var (
+	ErrInvalid  = errors.New("evidence: invalid manifest")
+	ErrEvidence = errors.New("evidence: unavailable or mismatched record")
+)
+
+func valid(s string) bool { return s != "" && utf8.ValidString(s) }
+func digest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	b, err := hex.DecodeString(s)
+	return err == nil && hex.EncodeToString(b) == s
+}
+
+func (m manifest) validate() error {
+	if m.Format != 1 || !valid(m.Scope.Name) || m.Scope.From >= m.Scope.Until || len(m.Cuts) == 0 {
+		return ErrInvalid
+	}
+	for i, c := range m.Cuts {
+		if !valid(c.Name) || !valid(c.Position) || i > 0 && m.Cuts[i-1].Name >= c.Name || c.Refs == nil {
+			return ErrInvalid
+		}
+		for j, r := range c.Refs {
+			if r.Source != c.Name || !valid(r.Key) || r.Seq == 0 || !digest(r.PayloadHash) || j > 0 && c.Refs[j-1].Key >= r.Key {
+				return ErrInvalid
+			}
+		}
+	}
+	return nil
+}
+
+const (
+	block = "kf:evidence:v1:block:"
+	root  = "kf:evidence:v1:manifest:"
+)
+
+func read(reader Reader, key string, seq uint64, hash string) ([]byte, error) {
+	v, ok, err := reader.GetVersion(key, seq)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrEvidence, err)
+	}
+	if !ok || v.LogicalKey != key || v.Seq != seq || v.PayloadHash() != hash || v.PersistedHash != "" && v.PersistedHash != hash {
+		return nil, ErrEvidence
+	}
+	return bytes.Clone(v.Payload), nil
+}
+
+func put(a Archive, key, hash string, data []byte) error {
+	seq, created, err := a.PutVersionedIf(key, 0, data, time.Now().UnixNano(), "evidence", 1)
+	if err != nil {
+		return err
+	}
+	if created && seq == 1 {
+		return nil
+	}
+	_, err = read(a, key, 1, hash)
+	return err
+}
+
+// Capture verifies every named revision, including duplicates of known content.
+// Only the final manifest publishes a cut. Retry is safe after partial writes.
+func Capture(ctx context.Context, a Archive, scope Scope, sources ...Source) (*Snapshot, error) {
+	if a == nil {
+		return nil, ErrInvalid
+	}
+	m := manifest{Format: 1, Scope: scope}
+	readers := make(map[string]Reader, len(sources))
+	for _, src := range sources {
+		if src.Reader == nil {
+			return nil, ErrInvalid
+		}
+		c := src.Cut
+		c.Refs = append([]Ref{}, c.Refs...)
+		for i, r := range c.Refs {
+			if r.Source == "" {
+				c.Refs[i].Source = c.Name
+			}
+		}
+		slices.SortFunc(c.Refs, func(a, b Ref) int { return cmp.Compare(a.Key, b.Key) })
+		m.Cuts = append(m.Cuts, c)
+		readers[c.Name] = src.Reader
+	}
+	slices.SortFunc(m.Cuts, func(a, b Cut) int { return cmp.Compare(a.Name, b.Name) })
+	if err := m.validate(); err != nil {
+		return nil, err
+	}
+	s := &Snapshot{m: m, blocks: make(map[string][]byte)}
+	for _, c := range m.Cuts {
+		for _, r := range c.Refs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			data, err := read(readers[c.Name], r.Key, r.Seq, r.PayloadHash)
+			if err != nil {
+				return nil, fmt.Errorf("source %q key %q seq %d: %w", c.Name, r.Key, r.Seq, err)
+			}
+			if _, ok := s.blocks[r.PayloadHash]; ok {
+				continue
+			}
+			if err := put(a, block+r.PayloadHash, r.PayloadHash, data); err != nil {
+				return nil, err
+			}
+			s.blocks[r.PayloadHash] = data
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	s.id = temporal.HashPayload(raw)
+	if err := put(a, root+s.id, s.id, raw); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Open validates the canonical manifest and every referenced block before use.
+func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
+	if a == nil || !digest(id) {
+		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := read(a, root+id, 1, id)
+	if err != nil {
+		return nil, err
+	}
+	s := &Snapshot{id: id, blocks: make(map[string][]byte)}
+	if json.Unmarshal(raw, &s.m) != nil || s.m.validate() != nil {
+		return nil, ErrInvalid
+	}
+	canonical, err := json.Marshal(s.m)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return nil, ErrInvalid
+	}
+	for _, c := range s.m.Cuts {
+		for _, r := range c.Refs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if _, ok := s.blocks[r.PayloadHash]; ok {
+				continue
+			}
+			data, err := read(a, block+r.PayloadHash, 1, r.PayloadHash)
+			if err != nil {
+				return nil, fmt.Errorf("block %s: %w", r.PayloadHash, err)
+			}
+			s.blocks[r.PayloadHash] = data
+		}
+	}
+	return s, nil
+}

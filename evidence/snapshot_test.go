@@ -1,0 +1,113 @@
+package evidence_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	kf "github.com/ChronoBrew/KairosFlux"
+	. "github.com/ChronoBrew/KairosFlux/evidence"
+)
+
+type broken struct{ Reader }
+
+func (b broken) GetVersion(key string, seq uint64) (Version, bool, error) {
+	if strings.Contains(key, ":block:") {
+		return Version{}, false, nil
+	}
+	return b.Reader.GetVersion(key, seq)
+}
+
+func TestOfflineCut(t *testing.T) {
+	ctx := context.Background()
+	open := func(dir string) *kf.Engine {
+		db, err := kf.Open(kf.Options{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	dir := t.TempDir()
+	archive := open(dir)
+	source := func(name, value string) Source {
+		db := open(t.TempDir())
+		payload := []byte(value)
+		seq, err := db.PutVersioned("same", payload, 100, name, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Source{Cut: Cut{Name: name, Position: "1", Complete: true, Refs: []Ref{Pin("same", seq, payload)}}, Reader: db}
+	}
+	a, b := source("a", "one"), source("b", "two")
+	scope := Scope{"test", 0, 10}
+	capture := func(src ...Source) *Snapshot {
+		s, err := Capture(ctx, archive, scope, src...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	old := capture(b, a)
+	if capture(a, b).ID() != old.ID() {
+		t.Fatal("order affected identity")
+	}
+	if _, err := Capture(ctx, archive, scope, a, a); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	bad := b
+	bad.Reader = a.Reader
+	if _, err := Capture(ctx, archive, scope, a, bad); !errors.Is(err, ErrEvidence) {
+		t.Fatal(err)
+	}
+	stop, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := Capture(stop, archive, scope, a); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := old.Diff(capture(a)); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	seq, err := a.Reader.(*kf.Engine).PutVersioned("same", []byte("three"), 80, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Refs[0] = Pin("same", seq, []byte("three"))
+	a.Position = "2"
+	b.Complete = false
+	b.Refs = nil
+	next := capture(a, b)
+	d, err := old.Diff(next)
+	if err != nil || !d.PositionChanged || !d.CoverageChanged || len(d.Changes) != 2 || d.Changes[0].After.Seq != 2 || d.Changes[1].After != (Ref{}) {
+		t.Fatal(d, err)
+	}
+	for _, db := range []*kf.Engine{a.Reader.(*kf.Engine), b.Reader.(*kf.Engine), archive} {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive = open(dir)
+	defer archive.Close()
+	if _, err := Open(ctx, broken{archive}, old.ID()); !errors.Is(err, ErrEvidence) {
+		t.Fatal(err)
+	}
+	restored, err := Open(ctx, archive, old.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cuts := restored.Cuts()
+	r := cuts[0].Refs[0]
+	cuts[0].Refs[0] = Ref{}
+	data, err := restored.Resolve(r)
+	if err != nil || string(data) != "one" {
+		t.Fatal(err)
+	}
+	data[0] = 'X'
+	if data, err = restored.Resolve(r); err != nil || string(data) != "one" {
+		t.Fatal(err)
+	}
+	r.Source = "b"
+	if _, err := restored.Resolve(r); !errors.Is(err, ErrEvidence) {
+		t.Fatal(err)
+	}
+}
