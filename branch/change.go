@@ -41,7 +41,8 @@ type Conflict struct {
 // propagation relative to Target. No simulation is possible for divergent writes.
 type ChangeSet struct {
 	Base, Target, Source string
-	Changes              []Change
+	Changes              []Change // incoming relative to Base
+	Applied              []Change // candidate relative to Target
 	Conflicts            []Conflict
 	Impact               dependency.Report
 	Combined             []dependency.Read
@@ -149,6 +150,7 @@ func (p *Plan) simulate(ctx context.Context) error {
 		return err
 	}
 	p.graph, p.Impact = graph, r
+	p.Applied = changes(b.tip.Claims, p.candidate.Claims)
 	return nil
 }
 

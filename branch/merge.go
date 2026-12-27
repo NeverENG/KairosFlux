@@ -7,9 +7,22 @@ import (
 	"github.com/ChronoBrew/KairosFlux/dependency"
 )
 
+type Choice uint8
+
+const (
+	KeepTarget Choice = iota + 1
+	TakeSource
+)
+
 // Preview pins both inputs. It makes no writes, even on a successful merge.
 // Publication later compares the target generation, not just its content.
 func (b *Branch) Preview(ctx context.Context, source *Branch, actor string) (*Plan, error) {
+	return b.PreviewWith(ctx, source, actor, nil)
+}
+
+// PreviewWith resolves divergent writes only. Re-run the entire simulation
+// and validate every retained premise, including the selected claim's reads.
+func (b *Branch) PreviewWith(ctx context.Context, source *Branch, actor string, choices map[string]Choice) (*Plan, error) {
 	if source == nil || !valid(actor) || source.name == b.name || source.tip.Basis != b.tip.Basis {
 		return nil, ErrInvalid
 	}
@@ -24,14 +37,29 @@ func (b *Branch) Preview(ctx context.Context, source *Branch, actor string) (*Pl
 	next := maps.Clone(b.tip.Claims)
 	p := &Plan{target: b, ChangeSet: ChangeSet{Base: baseID, Source: source.id, Target: b.id, Changes: delta},
 		candidate: commit{Basis: b.tip.Basis, Actor: actor, Parents: []string{b.id, source.id}, Claims: next}}
+	used := 0
 	for _, change := range delta {
 		k := change.Key
 		if !same(base.Claims, b.tip.Claims, k) && !same(b.tip.Claims, source.tip.Claims, k) {
-			p.blocked = true
-			p.Conflicts = append(p.Conflicts, Conflict{Key: k, Base: copyClaim(base.Claims, k), Target: copyClaim(b.tip.Claims, k), Source: copyClaim(source.tip.Claims, k)})
-			continue
+			choice, ok := choices[k]
+			if !ok {
+				p.blocked = true
+				p.Conflicts = append(p.Conflicts, Conflict{Key: k, Base: copyClaim(base.Claims, k), Target: copyClaim(b.tip.Claims, k), Source: copyClaim(source.tip.Claims, k)})
+				continue
+			}
+			used++
+			switch choice {
+			case KeepTarget:
+				continue
+			case TakeSource:
+			default:
+				return nil, ErrInvalid
+			}
 		}
 		next[k] = source.tip.Claims[k]
+	}
+	if used != len(choices) {
+		return nil, ErrInvalid
 	}
 	if p.blocked {
 		return p, nil

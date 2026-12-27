@@ -249,3 +249,47 @@ func TestInvalidOrCancelledDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResolveAndRevalidate(t *testing.T) {
+	f := setup(t)
+	left := set(t, f.root, "a", "yes")
+	right := set(t, fork(t, f.root, "right"), "a", "no")
+	right = apply(t, edit(t, right, branch.Edit{Key: "note", Value: []byte("no")}, func(v *dependency.View) { v.Get("decision", "a") }))
+	p := preview(t, left, right)
+	if len(p.Conflicts) != 1 || p.Conflicts[0].Key != "a" {
+		t.Fatal(p.ChangeSet)
+	}
+	p, err := left.PreviewWith(ctx, right, "review", map[string]branch.Choice{"a": branch.KeepTarget})
+	if err != nil || len(p.Applied) != 1 || len(p.Conflicts) != 1 || p.Conflicts[0].Key != "note" || p.Conflicts[0].Premise == nil {
+		t.Fatal(err, p)
+	}
+	if _, err := p.ApplyReviewed(ctx); !errors.Is(err, branch.ErrConflict) {
+		t.Fatal(err)
+	}
+	p, err = left.PreviewWith(ctx, right, "review", map[string]branch.Choice{"a": branch.TakeSource})
+	if err != nil || len(p.Conflicts) != 0 || len(p.Applied) != 2 {
+		t.Fatal(err, p)
+	}
+	merged := apply(t, p)
+	if v, _ := merged.Get("a"); string(v) != "no" {
+		t.Fatal(v)
+	}
+	if _, err := left.PreviewWith(ctx, right, "review", map[string]branch.Choice{"unknown": branch.KeepTarget}); !errors.Is(err, branch.ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectCrissCrossAndStalePlan(t *testing.T) {
+	f := setup(t)
+	a := set(t, f.root, "x", "one")
+	b := set(t, fork(t, f.root, "other"), "y", "two")
+	ab := preview(t, a, b)
+	ba := preview(t, b, a)
+	l, r := apply(t, ab), apply(t, ba)
+	if _, err := l.Preview(ctx, r, "merge"); !errors.Is(err, branch.ErrBase) {
+		t.Fatal(err)
+	}
+	if _, err := ab.ApplyReviewed(ctx); !errors.Is(err, branch.ErrStale) {
+		t.Fatal(err)
+	}
+}
