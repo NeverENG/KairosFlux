@@ -28,9 +28,11 @@ func benchmarkMergeProfiles(b *testing.B, count int) {
 		b.Fatal(err)
 	}
 	opts := storage.Options{Dir: b.TempDir(), Projection: idx.Projection()}
+	build := time.Now()
 	if _, err := benchdata.Profiles(opts, count); err != nil {
 		b.Fatal(err)
 	}
+	built := time.Since(build)
 	db := storage.NewEngine(opts)
 	defer db.Close()
 	storage.ResetCompactionStats()
@@ -40,7 +42,11 @@ func benchmarkMergeProfiles(b *testing.B, count int) {
 	b.StartTimer()
 	db.CompactSSTable(0)
 	b.StopTimer()
-	n := storage.ReadCompactionStats().CompactionBytes
+	b.ReportMetric(built.Seconds(), "build-s")
+	stats := storage.ReadCompactionStats()
+	b.ReportMetric(float64(stats.TermReadBytes), "index-read-B")
+	b.ReportMetric(float64(stats.TermReusedRows), "reused-rows")
+	n := stats.CompactionBytes
 	if n == 0 {
 		b.Fatal("no output")
 	}
