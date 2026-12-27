@@ -146,7 +146,10 @@ func put(a Archive, key, hash string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if created && seq == 1 {
+	if created && seq != 1 {
+		return ErrEvidence
+	}
+	if created {
 		return nil
 	}
 	_, err = read(a, key, 1, hash)
@@ -156,13 +159,29 @@ func put(a Archive, key, hash string, data []byte) error {
 // Capture verifies every named revision, including duplicates of known content.
 // Only the final manifest publishes a cut. Retry is safe after partial writes.
 func Capture(ctx context.Context, a Archive, scope Scope, sources ...Source) (*Snapshot, error) {
+	return capture(ctx, a, scope, nil, sources)
+}
+
+// Advance accepts full replacement cuts but contacts upstream only for new
+// or revised pins. An offline source may omit Reader for unchanged pins.
+func (s *Snapshot) Advance(ctx context.Context, a Archive, sources ...Source) (*Snapshot, error) {
+	if s == nil || s.id == "" {
+		return nil, ErrInvalid
+	}
+	return capture(ctx, a, s.m.Scope, s, sources)
+}
+
+func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, sources []Source) (*Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if a == nil {
 		return nil, ErrInvalid
 	}
 	m := manifest{Format: 1, Scope: scope}
 	readers := make(map[string]Reader, len(sources))
 	for _, src := range sources {
-		if src.Reader == nil {
+		if base == nil && src.Reader == nil && len(src.Refs) > 0 {
 			return nil, ErrInvalid
 		}
 		c := src.Cut
@@ -181,12 +200,35 @@ func Capture(ctx context.Context, a Archive, scope Scope, sources ...Source) (*S
 		return nil, err
 	}
 	s := &Snapshot{m: m, blocks: make(map[string][]byte)}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	s.id = temporal.HashPayload(raw)
+	changed := make(map[Ref]bool)
+	if base != nil {
+		d, err := base.Diff(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range d.Changes {
+			changed[ch.After] = true
+		}
+	}
 	for _, c := range m.Cuts {
 		for _, r := range c.Refs {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			data, err := read(readers[c.Name], r.Key, r.Seq, r.PayloadHash)
+			var data []byte
+			if base != nil && !changed[r] {
+				data = base.blocks[r.PayloadHash]
+			} else {
+				if readers[c.Name] == nil {
+					return nil, ErrEvidence
+				}
+				data, err = read(readers[c.Name], r.Key, r.Seq, r.PayloadHash)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("source %q key %q seq %d: %w", c.Name, r.Key, r.Seq, err)
 			}
@@ -202,11 +244,6 @@ func Capture(ctx context.Context, a Archive, scope Scope, sources ...Source) (*S
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	s.id = temporal.HashPayload(raw)
 	if err := put(a, root+s.id, s.id, raw); err != nil {
 		return nil, err
 	}

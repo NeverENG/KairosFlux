@@ -42,6 +42,10 @@ func (s *Snapshot) Diff(next *Snapshot) (Delta, error) {
 				}
 			}
 			if c.Before != c.After {
+				// An immutable source cannot assign two digests to one version.
+				if c.Before.Seq == c.After.Seq {
+					return Delta{}, ErrEvidence
+				}
 				d.Changes = append(d.Changes, c)
 			}
 		}

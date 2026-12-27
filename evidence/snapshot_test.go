@@ -111,3 +111,46 @@ func TestOfflineCut(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdvanceRequiresNewPinsEvenForKnownContent(t *testing.T) {
+	ctx := context.Background()
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	data := []byte("same")
+	for i := 0; i < 2; i++ {
+		if _, err := db.PutVersioned("k", data, 42, "source", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := Source{Cut: Cut{Name: "a", Position: "1", Complete: true, Refs: []Ref{Pin("k", 1, data)}}, Reader: db}
+	s, err := Capture(ctx, db, Scope{Name: "scope", Until: 100}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Reader = nil
+	src.Position = "2"
+	next, err := s.Advance(ctx, db, src)
+	if err != nil || next.ID() == s.ID() {
+		t.Fatal(err)
+	}
+	src.Refs[0] = Pin("k", 1, []byte("changed"))
+	if _, err := next.Advance(ctx, db, src); !errors.Is(err, ErrEvidence) {
+		t.Fatal(err)
+	}
+	src.Refs[0] = Pin("k", 2, data)
+	if _, err := next.Advance(ctx, db, src); !errors.Is(err, ErrEvidence) {
+		t.Fatal(err)
+	}
+	src.Reader = db
+	revised, err := next.Advance(ctx, db, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := Capture(ctx, db, s.Scope(), src)
+	if err != nil || revised.ID() != full.ID() {
+		t.Fatal(err)
+	}
+}
