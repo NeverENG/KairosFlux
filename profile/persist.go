@@ -61,6 +61,16 @@ func (p *Plan) bind(t fold.Table, start int) (Summary, error) {
 	return b, nil
 }
 
+// DefinitionID identifies the event decoder revision and ordered steps.
+// Block size affects physical placement only.
+func (x *Index) DefinitionID() string {
+	raw, _ := json.Marshal(struct {
+		Revision string
+		Steps    []string
+	}{x.def.Revision, x.def.Steps})
+	return temporal.HashPayload(raw)
+}
+
 // Save persists normalized observations and all-entry transitions. Only the
 // final checkpoint binds the reusable mathematical tables to specific evidence.
 func (x *Index) Save(ctx context.Context, a evidence.Archive) (string, error) {

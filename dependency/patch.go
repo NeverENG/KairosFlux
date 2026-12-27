@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"bytes"
 	"context"
 	"hash/maphash"
 	"maps"
@@ -52,6 +53,13 @@ func (p projections) flat() map[string]Fields {
 // View.Projected so that reads, including missing fields, become dependencies.
 func (g *Graph) Projected(alias, key string) ([]byte, bool) {
 	return field(g.facts.external.get(alias), key)
+}
+
+// SameProjection compares one complete external input without exposing
+// or copying its immutable values. Missing and empty aliases differ.
+func (g *Graph) SameProjection(other *Graph, alias string) bool {
+	a, b := g.facts.external.get(alias), other.facts.external.get(alias)
+	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, bytes.Equal)
 }
 
 // Apply advances the receiver's branch with a sparse projection update.

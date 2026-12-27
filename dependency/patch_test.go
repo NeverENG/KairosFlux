@@ -78,6 +78,15 @@ func TestProjectionDeltaMatchesRefresh(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(r, delta) || !reflect.DeepEqual(full.nodes, next.nodes) || !reflect.DeepEqual(full.subscribers, next.subscribers) {
 			t.Fatalf("round %d diverged: %v", i, err)
 		}
+		if next.RuleSetID() != g.RuleSetID() {
+			t.Fatal("data change altered the rule contract")
+		}
+		for alias := range updates {
+			same := reflect.DeepEqual(g.facts.external.get(alias), full.facts.external.get(alias))
+			if !next.SameProjection(full, alias) || g.SameProjection(next, alias) != same {
+				t.Fatal("projection comparison", i, alias)
+			}
+		}
 		if i%16 == 0 {
 			id, err := next.Save(ctx, a)
 			if err != nil {

@@ -172,6 +172,9 @@ func reconcile(p Predicate, pin evidence.Ref, rows []observation) Identity {
 	return id
 }
 
+// ModelRevision identifies the decoder that interprets the pinned studies.
+func (o Ontology) ModelRevision() string { return o.model.Revision }
+
 // SnapshotID identifies the endpoint cut. The ontology checkpoint also
 // binds role-specific studies, which can change independently of this cut.
 func (o Ontology) SnapshotID() string {

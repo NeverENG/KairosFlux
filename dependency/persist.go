@@ -20,15 +20,25 @@ type checkpoint struct {
 	Nodes                 []node
 }
 
+func (g *Graph) ruleSignatures() []signature {
+	var rules []signature
+	for _, r := range g.rules {
+		rules = append(rules, signature{r.ID, r.Revision})
+	}
+	return rules
+}
+
+// RuleSetID binds ordered rule IDs and revisions independently of their inputs.
+func (g *Graph) RuleSetID() string {
+	raw, _ := json.Marshal(g.ruleSignatures())
+	return temporal.HashPayload(raw)
+}
+
 func (g *Graph) signature() checkpoint {
 	// External field names are UTF-8 and values are bytes. encoding/json sorts
 	// map keys, so map iteration order cannot affect the binding.
 	raw, _ := json.Marshal(g.facts.external.flat())
-	c := checkpoint{Snapshot: g.SnapshotID(), Projections: temporal.HashPayload(raw)}
-	for _, r := range g.rules {
-		c.Rules = append(c.Rules, signature{r.ID, r.Revision})
-	}
-	return c
+	return checkpoint{Snapshot: g.SnapshotID(), Projections: temporal.HashPayload(raw), Rules: g.ruleSignatures()}
 }
 
 // Save seals the output bytes and the exact read set that produced them.
