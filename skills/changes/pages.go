@@ -106,45 +106,73 @@ func (s *subscription) page(ctx context.Context, token string) (pageReply, error
 	return out, ctx.Err()
 }
 
-// appendTo checks the whole envelope before admitting a page. Each
-// non-final page must make progress. The first error discards the batch.
-func (page pageReply) appendTo(b *Batch, total, limit int) (int, error) {
+// Keep only the last alias across pages. The same validation gates both
+// the in-memory client and the durable inbox.
+type progress struct {
+	seq         uint64
+	id, last    string
+	total, seen int
+}
+
+func (p *progress) accept(page pageReply, q request, limit int) error {
 	part, pos := page.Batch, page.Position
-	if part == nil || pos == nil || part.Subscription != b.Subscription || part.Sequence == 0 || len(part.Checkpoint) != 64 || part.Changes == nil {
-		return 0, attribution.ErrFeed
+	if part == nil || pos == nil || part.Subscription != q.Subscription || part.Sequence == 0 || len(part.Checkpoint) != 64 || part.Changes == nil {
+		return attribution.ErrFeed
 	}
 	n := len(part.Changes)
-	if pos.Offset != len(b.Changes) || pos.Total < pos.Offset || n > pageSize || n > pos.Total-pos.Offset || n == 0 && pos.Total != 0 {
-		return 0, attribution.ErrFeed
+	if pos.Offset != p.seen || pos.Total < p.seen || n > pageSize || n > pos.Total-p.seen || n == 0 && pos.Total != 0 {
+		return attribution.ErrFeed
 	}
 	if pos.Total > limit {
-		return 0, a2a.ErrResultLimit
+		return a2a.ErrResultLimit
 	}
-	if b.Sequence == 0 {
-		b.Sequence, b.Checkpoint, total = part.Sequence, part.Checkpoint, pos.Total
-		b.Changes = make([]Change, 0, min(total, maxReserve))
-	} else if part.Sequence != b.Sequence || part.Checkpoint != b.Checkpoint || pos.Total != total {
-		return 0, attribution.ErrFeed
+	if p.seq == 0 {
+		p.seq, p.id, p.total = part.Sequence, part.Checkpoint, pos.Total
+	} else if part.Sequence != p.seq || part.Checkpoint != p.id || pos.Total != p.total {
+		return attribution.ErrFeed
 	}
 	for _, c := range part.Changes {
-		if !c.valid() || len(b.Changes) > 0 && b.Changes[len(b.Changes)-1].Alias >= c.Alias {
-			return 0, attribution.ErrFeed
+		if !c.valid() || p.last >= c.Alias {
+			return attribution.ErrFeed
 		}
-		b.Changes = append(b.Changes, c)
+		p.last = c.Alias
 	}
-	return total, nil
+	p.seen += n
+	if p.seen == p.total {
+		if page.Continue != "" || page.Receipt == "" {
+			return attribution.ErrFeed
+		}
+	} else if page.Continue == "" || page.Continue == q.Continue || page.Receipt != "" {
+		return attribution.ErrFeed
+	}
+	return nil
 }
 
 // NextPaged assembles a complete transition before exposing any changes or
 // the acknowledgement. A failed call can be restarted at the first page.
 // maxChanges independently bounds the number of changes accepted locally.
 func NextPaged(ctx context.Context, client *http.Client, url, subscription string, maxChanges int) (*Delivery, error) {
+	var changes []Change
+	d, err := receive(ctx, client, url, subscription, maxChanges, func(rows []Change, total int) error {
+		if changes == nil {
+			changes = make([]Change, 0, min(total, maxReserve))
+		}
+		changes = append(changes, rows...)
+		return nil
+	})
+	if d != nil {
+		d.Changes = changes
+	}
+	return d, err
+}
+
+// stage may see a prefix. Only publish after a complete delivery.
+func receive(ctx context.Context, client *http.Client, url, subscription string, maxChanges int, stage func([]Change, int) error) (*Delivery, error) {
 	if !validName(subscription) || maxChanges <= 0 {
 		return nil, a2a.ErrInvalidInput
 	}
 	q := request{Subscription: subscription, Action: "page"}
-	b := Batch{Subscription: subscription}
-	var total int
+	var p progress
 	for {
 		var page pageReply
 		if err := a2a.Call(ctx, client, url, SkillID, q, &page); err != nil {
@@ -159,22 +187,21 @@ func NextPaged(ctx context.Context, client *http.Client, url, subscription strin
 			}
 			return nil, nil
 		}
-		var err error
-		total, err = page.appendTo(&b, total, maxChanges)
-		if err != nil {
+		if err := p.accept(page, q, maxChanges); err != nil {
 			return nil, err
 		}
-		if len(b.Changes) == total {
-			if page.Continue != "" || page.Receipt == "" {
-				return nil, attribution.ErrFeed
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := stage(page.Batch.Changes, p.total); err != nil {
+			return nil, err
+		}
+		if p.seen == p.total {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			b := Batch{Subscription: subscription, Sequence: p.seq, Checkpoint: p.id}
 			return &Delivery{Batch: b, client: client, url: url, ack: request{Subscription: subscription, Action: "ack", Receipt: page.Receipt}}, nil
-		}
-		if page.Continue == "" || page.Continue == q.Continue || page.Receipt != "" {
-			return nil, attribution.ErrFeed
 		}
 		q.Continue = page.Continue
 	}
