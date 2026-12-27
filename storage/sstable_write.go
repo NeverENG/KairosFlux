@@ -150,10 +150,56 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	return nil
 }
 
-// Metas 返回元数据的不可变快照，按落盘先后升序（最旧在前）。
-// 无锁零拷贝；调用方只可读取，不得原地修改。切片元素是共享指针，非对象副本。
+// buildTableBloom 只决定 SSTable 内部布局。排序后同一非空命名空间的键
+// 共享 "前缀:"，必然连续。若每个前缀平均不足八行，分区头和最小
+// 64 位位图比有效过滤位更贵。保留小表和真正的共享命名空间。
+func buildTableBloom(keys [][]byte) *PartitionedBloom {
+	limit := max(64, len(keys)/8)
+	var prev []byte
+	groups := 0
+	for _, key := range keys {
+		i := bytes.IndexByte(key, DefaultNamespaceSep)
+		if i <= 0 || bytes.Equal(key[:i], prev) {
+			continue
+		}
+		prev = key[:i]
+		groups++
+		if groups > limit {
+			if sep, ok := unusedSeparator(keys); ok {
+				// 沿用已有的分隔符字段。旧读者也会把所有键路由到默认分区。
+				// 共享全键过滤器失去前缀精确排除，增加位数以降低额外块读。
+				pb := NewPartitionedBloom(sep, len(keys), defaultBloomFPRate/10)
+				bf := NewBloomFilter(len(keys), pb.p)
+				for _, k := range keys {
+					bf.Add(k)
+				}
+				pb.partitions[""] = bf
+				return pb
+			}
+			break
+		}
+	}
+	return BuildPartitionedBloom(keys, DefaultNamespaceSep, defaultBloomFPRate)
+}
+
+// 二进制键可能使用全部字节。无空闲分隔符时保留原布局。
+func unusedSeparator(keys [][]byte) (byte, bool) {
+	var used [256]bool
+	for _, k := range keys {
+		for _, c := range k {
+			used[c] = true
+		}
+	}
+	for i, v := range used {
+		if !v {
+			return byte(i), true
+		}
+	}
+	return 0, false
+}
+
 func writeBloomSection(w io.Writer, keys [][]byte) (*PartitionedBloom, error) {
-	pb := BuildPartitionedBloom(keys, DefaultNamespaceSep, defaultBloomFPRate)
+	pb := buildTableBloom(keys)
 	blob := pb.Encode()
 	if _, err := w.Write(blob); err != nil {
 		return nil, err

@@ -133,3 +133,91 @@ func TestSSTableBackwardCompatV1(t *testing.T) {
 		}
 	}
 }
+
+// Two small files use exact namespace routing. Compaction crosses the
+// cardinality threshold and the reopened file must still find every row.
+func TestTableBloomLayoutAfterMerge(t *testing.T) {
+	opts := testOptions(t)
+	ss := NewSSTable(opts)
+	rows := make([]LogEntry, 128)
+	for i := range rows {
+		rows[i] = entry(fmt.Sprintf("acct%03d:\x00state", i), "active")
+	}
+	for _, batch := range [][]LogEntry{rows[:64], rows[64:]} {
+		if err := ss.WriteToSSTable(batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range ss.Metas() {
+		defer ss.closeFile(m.Filepath)
+		if pb := ss.getBloom(m.Filepath); pb.sep != DefaultNamespaceSep || len(pb.partitions) != 64 {
+			t.Fatal("expected partitioned input")
+		}
+	}
+	m := ss.MergeSSTable(ss.LevelFiles(0), 1)
+	if m == nil {
+		t.Fatal("merge failed")
+	}
+	fresh := NewSSTable(opts)
+	defer fresh.closeFile(m.Filepath)
+	pb := fresh.getBloom(m.Filepath)
+	if pb == nil || pb.sep == 0 || pb.sep == DefaultNamespaceSep || len(pb.partitions) != 1 {
+		t.Fatal("expected unused separator")
+	}
+	for _, e := range rows {
+		v, ok, err := fresh.readPoint(m.Filepath, e.Key, m.Size)
+		if !pb.MayContain(e.Key) || err != nil || !ok || !bytes.Equal(e.Value, v) {
+			t.Fatal(e.Key, v, ok, err)
+		}
+	}
+}
+
+func TestTableBloomBinaryFallback(t *testing.T) {
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	keys := [][]byte{all}
+	for i := range 100 {
+		keys = append(keys, []byte(fmt.Sprintf("z%03d:one", i)))
+	}
+	pb := buildTableBloom(keys)
+	if pb.sep != DefaultNamespaceSep || len(pb.partitions) != len(keys) {
+		t.Fatal("required normal routing for binary keys")
+	}
+	for _, k := range keys {
+		if !pb.MayContain(k) {
+			t.Fatal(k)
+		}
+	}
+}
+
+func TestTableBloomFalsePositives(t *testing.T) {
+	keys := tableKeys(true)
+	raw := buildTableBloom(keys).Encode()
+	if len(raw) > 2*len(keys) {
+		t.Fatal("excessive filter size", len(raw))
+	}
+	pb, err := DecodePartitionedBloom(raw, 0, defaultBloomFPRate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(raw)
+	for _, k := range keys {
+		if !pb.MayContain(k) {
+			t.Fatal("lost", string(k))
+		}
+	}
+	for _, format := range []string{"profile/%07da:current", "profile/%07d:v00000000000000000002"} {
+		count := 0
+		for i := range 16384 {
+			if pb.MayContain([]byte(fmt.Sprintf(format, i))) {
+				count++
+			}
+		}
+		t.Logf("%s: false positives %d/16384", format, count)
+		if count > 64 {
+			t.Fatal("unexpected false positive rate", count)
+		}
+	}
+}
