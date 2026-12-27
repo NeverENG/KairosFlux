@@ -1585,3 +1585,27 @@ GOMEMLIMIT=1GiB go test ./storage -run '^$' -bench '^BenchmarkCompaction(Burst|S
 go test -race ./storage -run 'TestMergeKeys|TestTableEncoder|TestTableBloom|TestPartitionedBloom' -count=4
 GOMEMLIMIT=2GiB go test ./semantic -run '^$' -bench '^BenchmarkMergeTenMillion$' -benchtime=1x -benchmem -v -timeout=160s
 ```
+
+### 03:40 超级画像在进程重启后继续解释与撤回
+
+**产品问题**。付款事件未变，身份却可能因新账单而进入冲突。如果只记录付款快照，重启后无法区分先前允许行动的证明与已经待证的关系。777b2ac 新增 `attribution.Tracker.Save` 和 `attribution.Restore`。一次订阅清单固定端点和事件快照、身份研究版本与待补证义务、画像索引、查询条件、规则输出及订阅关系。先写三个子检查点，最后写清单，保留原档案的权限边界。清单包含查询的业务键，应按敏感数据管理。
+
+**跨进程验证**。本机三个 HTTP A2A 服务对应登记域和账务域的新旧两版。用 48 个异构键匹配主体构造 48 个付款订阅。发布后停止服务并关闭五个数据库，另起测试进程从临时目录重新打开档案。通过清单 ID 重建订阅，核对 48 个证明与规则输出，恢复过程中事件解码器和规则求值均未执行。以下情形全部符合预期。
+
+- 历史已佐证状态仍给出原付款证明和两个来源。新研究已在档案中但未授权调查预算时，48 个订阅仍为待证。采用修订后的研究时，2 个订阅因冲突被阻断，原分支的证明不变。
+- 删除付款证据后，覆盖不足使答案变为未知。只复查 1 个订阅、复用 47 条规则，撤回旧证明。再次保存和恢复该分支，补发相同内容的新版本，仅解码 1 条事件、重算 1 条规则，真值恢复且证明更新。
+- 缺少已验证来源、替换为错误研究、缺少事件档案、模型或解码器或规则版本不一致、取消操作均未生成可消费的部分结果。注入依赖图写失败时没有尝试发布清单，清单写失败时没有返回可用 ID。授权域缺失的错误标出来源和角色。
+
+**性能拆分**。恢复为新增接口，旧版缺少同口径操作。最终版本在已打开的本地档案上做两轮各 256 次完整恢复，均值 1.733 / 1.777 ms，约 577 / 563 次每秒，p50 1.656 / 1.684 ms，p95 2.206 / 2.306 ms，p99 3.406 / 3.758 ms。每次分配 1.778 / 1.776 MB，13765 / 13764 次，进程峰值 RSS 约 27 MiB。排除进程启动、数据库打开和在线调查。独立子进程补发场景三轮，数据库重开后的首次恢复为 2.58 / 3.93 / 3.47 ms，样本量仅作功能验证。
+
+发现重复交接同一份研究会因为内存地址变化而触发全角色复查。对比本轮实现中原有的指针比较与改后的内容版本比较，保持同一份已验证研究从两次恢复进入交接。ABBA 每轮 2048 次，无需再次读档。每次复查 48 → 0 个别名，耗时 355.8 / 367.1 μs → 0.653 / 0.646 μs，分配 454847 / 454999 → 80 B，2198 → 1 次。收益局限于同一证据重复送达。待证变为已验证，即使研究 ID 相同仍重查。
+
+**边界和下一步**。这里验证小型跨域业务流程。千万级测试使用另一套筛选与存储负载。业务角色、档案权限、规则与解码语义由调用方负责。应用须保存可信清单 ID 并保留各源相应的历史材料。撤回报告目前随刷新返回。若刷新后进程在投递前退出，应能用消费方上次确认版本和目标版本恢复撤回范围，并按旧证明判断迟到消息是否还应生效。验收需覆盖重复投递、乱序、消费中断和重新归属，避免误撤回后续有效结论。
+
+全仓测试、vet、相关包竞态和三轮独立跨进程竞态均通过。原始结果在 /tmp/kf-night-1227/attribution-replay，包含 old1/2、new1/2、restore1/2、reissue、blocked、last-race 和 all-final 日志。操作语义见[归因订阅恢复](../proposals/011-ontology-investigation.md#重启后接续归因与撤回)。
+
+```sh
+go test -race ./semantic -run '^TestAttributionReplay$' -v -count=3 -timeout=80s
+go test ./semantic -run '^$' -bench '^BenchmarkAttributionReplayHandoff$' -benchtime=2048x -benchmem
+GOMEMLIMIT=1GiB go test ./semantic -run '^$' -bench '^BenchmarkAttributionRestore$' -benchtime=256x -benchmem
+```
