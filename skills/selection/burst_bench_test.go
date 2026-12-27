@@ -1,9 +1,12 @@
 package selection
 
 import (
+	"flag"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"runtime"
+	"runtime/trace"
 	"slices"
 	"sync"
 	"testing"
@@ -14,6 +17,33 @@ import (
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 )
+
+// Limit tracing to the measured waves. Whole-process -test.trace also
+// records the ten-million-key setup and recovery, obscuring short waits.
+var burstTrace = flag.String("burst.trace", "", "new trace file for one BenchmarkBurst run")
+
+func startBurstTrace(b *testing.B) func() {
+	b.Helper()
+	if *burstTrace == "" {
+		return func() {}
+	}
+	f, err := os.OpenFile(*burstTrace, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := trace.Start(f); err != nil {
+		f.Close()
+		b.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() {
+		trace.Stop()
+		if err := f.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	b.Cleanup(stop)
+	return stop
+}
 
 func BenchmarkBurstTenMillion(b *testing.B) { benchmarkBurst(b, 10_000_000) }
 func BenchmarkBurstSmall(b *testing.B)      { benchmarkBurst(b, 16384) }
@@ -92,7 +122,11 @@ func benchmarkBurst(b *testing.B, count int) {
 	var writes, changed, stable, lateChanged, lateStable []time.Duration
 	var elapsed, writeElapsed time.Duration
 	var allocated, allocs uint64
+	var stopTrace func()
 	for wave := 0; wave <= waves; wave++ {
+		if wave == 1 {
+			stopTrace = startBurstTrace(b)
+		}
 		var wg sync.WaitGroup
 		if wave > 0 {
 			gate := make(chan struct{})
@@ -111,10 +145,12 @@ func benchmarkBurst(b *testing.B, count int) {
 					}
 				})
 			}
+			region := trace.StartRegion(b.Context(), "burst.write")
 			start := time.Now()
 			close(gate)
 			wg.Wait()
 			writeElapsed += time.Since(start)
+			region.End()
 			writes = append(writes, latency[:]...)
 			if b.Failed() {
 				b.FailNow()
@@ -142,9 +178,11 @@ func benchmarkBurst(b *testing.B, count int) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
+		region := trace.StartRegion(b.Context(), "burst.refresh")
 		start := time.Now()
 		close(gate)
 		wg.Wait()
+		region.End()
 		if wave > 0 {
 			elapsed += time.Since(start)
 			runtime.ReadMemStats(&after)
@@ -183,6 +221,7 @@ func benchmarkBurst(b *testing.B, count int) {
 			u.history = append(u.history, receiptCut{seq, s.ID()})
 		}
 	}
+	stopTrace()
 	for _, u := range users {
 		u.server.Close()
 	}

@@ -2,11 +2,13 @@ package storage
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/trace"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,7 +247,14 @@ func (w *WAL) flushLoop() {
 	for {
 		select {
 		case first := <-w.reqCh:
+			// The WAL goroutine serializes both stages. Trace only batch
+			// sizes and timings, never keys or payloads.
+			collect := trace.StartRegion(context.Background(), "wal.collect")
 			batch = window.collect(w, batch, first)
+			collect.End()
+			if trace.IsEnabled() {
+				trace.Logf(context.Background(), "wal.requests", "%d", len(batch))
+			}
 			w.commit(writer, batch)
 			clear(batch)
 		case rw := <-w.rewriteCh:
@@ -333,7 +342,9 @@ func (w *WAL) commit(writer *bufio.Writer, batch []*walReq) {
 		err = writer.Flush()
 	}
 	if err == nil {
+		syncRegion := trace.StartRegion(context.Background(), "wal.sync")
 		err = w.file.Sync()
+		syncRegion.End()
 		if err == nil {
 			w.synced.Add(1)
 		}
