@@ -76,3 +76,9 @@ go test ./semantic -run '^$' -bench '^BenchmarkSemanticMillion$' -benchmem -benc
 ```
 
 [百万行基准](../../semantic/index_bench_test.go) 使用临时 SSTable，每个逻辑键一个版本和一个指针，无并发修订。先核对全量解码结果，再执行选择性查询和预热后的相同查询。建表不计入读耗时。该实验不测 WAL 吞吐、网络延迟或高并发尾延迟。
+
+## 6. A2A 刷新
+
+[selection.Skill](../../skills/selection/selection.go) 把服务端预先批准的一条 Watch、独立归档、Scope 和行数上限绑定为一个技能。通过现有 a2a.NewHandler 显式注册。请求方调用 selection.Refresh，传入预期来源与范围，只接收归档引用，再从获准访问的归档核对清单。部署方负责鉴权和传输。
+
+同一技能串行发布。首次调用使用 Capture，随后用 Advance 复用未修订的证据。游标表示筛选结果的内容摘要。超出行数限制时不会发布新清单，原有快照仍可复验。行数限制在查询完成之后执行，不能作为搜索内存上限。Scope 标识调用方选定的业务范围，过滤器不会自动执行时间裁剪。见 [本地 HTTP 联测](../../skills/selection/selection_test.go)。
