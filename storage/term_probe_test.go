@@ -232,3 +232,35 @@ func TestProjectionOwnsMemory(t *testing.T) {
 		db.Flush()
 	}
 }
+
+func TestDisjointFilesAndStreamingFallback(t *testing.T) {
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: wordIndex(), MaxCompactionSize: 40})
+	defer db.Close()
+	for i := range 12 {
+		for j := range 64 {
+			k := fmt.Sprintf("%03d", i*64+j)
+			if err := db.Put([]byte(k), []byte(k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db.Flush()
+	}
+	check := func() ProbeStats {
+		got, stats, err := db.LookupTerms(context.Background(), "words/1", "001")
+		if err != nil || len(got) != 1 || stats.RowsChecked > 3 {
+			t.Fatal(err, stats)
+		}
+		return stats
+	}
+	if s := check(); s.ShadowBlocks != 0 {
+		t.Fatal(s)
+	}
+	for _, m := range db.sst.Metas() {
+		if err := os.Remove(m.Filepath + termSuffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := check(); s.FallbackBlocks != 12 {
+		t.Fatal(s)
+	}
+}

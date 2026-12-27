@@ -21,14 +21,17 @@ type ProbeStats struct {
 }
 
 type termTable struct {
-	path  string
-	file  *os.File
-	index *blockIndex
+	minKey []byte
+	path   string
+	file   *os.File
+	index  *blockIndex
 }
 
 type probe struct {
-	want  signature
-	stats ProbeStats
+	project Projection
+	buffer  *bufio.Reader
+	want    signature
+	stats   ProbeStats
 	// Only possible hits survive each generation. Nil marks a memory shadow.
 	hits    map[string][]byte
 	memory  map[string][]byte
@@ -38,7 +41,7 @@ type probe struct {
 // LookupTerms returns the exact intersection in physical key order. Signatures
 // select candidates; only the latest visible value is decoded for verification.
 func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
-	p := probe{hits: map[string][]byte{}}
+	p := probe{project: m.opts.Projection, hits: map[string][]byte{}}
 	project := m.opts.Projection
 	if !project.enabled() || project.Revision != revision || len(terms) == 0 {
 		return nil, p.stats, ErrProjection
@@ -156,12 +159,12 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]b
 		if err != nil {
 			return tables, nil, err
 		}
-		tables = append(tables, termTable{path, f, m.sst.getBlockIndex(path)})
+		tables = append(tables, termTable{meta.MinKey, path, f, m.sst.getBlockIndex(path)})
 	}
 	return tables, mem, nil
 }
 
-func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) {
+func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) bool {
 	for i := range out {
 		out[i] = ^uint64(0)
 	}
@@ -185,14 +188,15 @@ func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) {
 	})
 	if !ok {
 		p.stats.FallbackBlocks += len(out)
-		for i := range out {
-			out[i] = ^uint64(0)
-		}
 	}
+	return ok
 }
 
 func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
-	it := &sstableIterator{r: bufio.NewReaderSize(nil, iterReadBufSize)}
+	if p.buffer == nil {
+		p.buffer = bufio.NewReaderSize(nil, iterReadBufSize)
+	}
+	it := &sstableIterator{r: p.buffer}
 	if t.index == nil || len(t.index.entries) == 0 {
 		it.dataEnd = sstableDataEnd(t.file)
 		it.r.Reset(&readAtReader{f: t.file})
@@ -201,7 +205,7 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			p.apply(it, true)
+			p.apply(it, p.anchors == nil && p.project.project(it.Key(), it.Value()).covers(p.want))
 		}
 		if it.Err() != nil {
 			return it.Err()
@@ -228,18 +232,22 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		keys = p.anchors
 	}
 	for key := range keys {
+		if bytes.Compare([]byte(key), t.minKey) < 0 {
+			continue
+		}
 		i := sort.Search(len(blocks), func(i int) bool { return bytes.Compare(blocks[i].LastKey, []byte(key)) >= 0 })
 		if i < len(blocks) {
 			shadows[i] = true
 		}
 	}
 	var masks [stripeBlocks]uint64
+	indexed := false
 	for i := range blocks {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if p.anchors == nil && i%stripeBlocks == 0 {
-			p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
+			indexed = p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
 		}
 		mask := masks[i%stripeBlocks]
 		if p.anchors != nil {
@@ -247,7 +255,7 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 				continue
 			}
 			p.stats.AnchorBlocks++
-		} else if mask == 0 {
+		} else if indexed && mask == 0 {
 			if !shadows[i] {
 				p.stats.BlocksSkipped++
 				continue
@@ -265,7 +273,11 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		it.r.Reset(io.NewSectionReader(t.file, start, end-start))
 		row := 0
 		for it.Next() {
-			p.apply(it, mask&(1<<row) != 0)
+			candidate := mask&(1<<row) != 0
+			if !indexed && p.anchors == nil {
+				candidate = p.project.project(it.Key(), it.Value()).covers(p.want)
+			}
+			p.apply(it, candidate)
 			row++
 		}
 		if it.Err() != nil {
