@@ -1,0 +1,251 @@
+package branch_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+
+	kf "github.com/ChronoBrew/KairosFlux"
+	"github.com/ChronoBrew/KairosFlux/branch"
+	"github.com/ChronoBrew/KairosFlux/dependency"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+)
+
+var ctx = context.Background()
+
+type fixture struct {
+	db    *kf.Engine
+	opts  kf.Options
+	rules []dependency.Rule
+	root  *branch.Branch
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{opts: kf.Options{DataDir: t.TempDir()}}
+	var err error
+	f.db, err = kf.NewEmbedded(f.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.db.Close() })
+	payload := []byte("ok")
+	n, err := f.db.PutVersioned("x", payload, 1, "test", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := evidence.Capture(ctx, f.db, evidence.Scope{Name: "scope", Until: 10}, evidence.Source{
+		Cut: evidence.Cut{Name: "data", Position: "1", Complete: true, Refs: []evidence.Ref{evidence.Pin("x", n, payload)}}, Reader: f.db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rules = []dependency.Rule{
+		{ID: "decision", Revision: "1", Eval: func(ctx context.Context, v *dependency.View) (dependency.Fields, error) {
+			a, _ := v.Projected(branch.Space, "a")
+			b, _ := v.Projected(branch.Space, "b")
+			if string(a) == "invalid" {
+				return nil, errors.New("invalid decision")
+			}
+			return dependency.Fields{"pass": []byte(fmt.Sprint(string(a) == "yes" && string(b) == "yes")), "a": a}, nil
+		}},
+		{ID: "report", Revision: "1", Eval: func(ctx context.Context, v *dependency.View) (dependency.Fields, error) {
+			flag, _ := v.Get("decision", "pass")
+			return dependency.Fields{"text": flag}, nil
+		}},
+	}
+	f.root, err = branch.Create(ctx, f.db, "main", "owner", dependency.Input{Snapshot: s}, f.rules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+func fork(t *testing.T, b *branch.Branch, name string) *branch.Branch {
+	t.Helper()
+	n, err := b.Fork(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+func edit(t *testing.T, b *branch.Branch, e branch.Edit, read func(*dependency.View)) *branch.Plan {
+	t.Helper()
+	p, err := b.Edit(ctx, "agent", func(v *dependency.View) ([]branch.Edit, error) {
+		if read != nil {
+			read(v)
+		}
+		return []branch.Edit{e}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+func apply(t *testing.T, p *branch.Plan) *branch.Branch {
+	t.Helper()
+	b, err := p.Apply(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+func set(t *testing.T, b *branch.Branch, k, v string) *branch.Branch {
+	t.Helper()
+	return apply(t, edit(t, b, branch.Edit{Key: k, Value: []byte(v)}, nil))
+}
+func preview(t *testing.T, b, other *branch.Branch) *branch.Plan {
+	t.Helper()
+	p, err := b.Preview(ctx, other, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCombinedOutcomeAndReopen(t *testing.T) {
+	f := setup(t)
+	a := set(t, f.root, "a", "yes")
+	b := set(t, fork(t, f.root, "research"), "b", "yes")
+	if _, ok := a.Get("b"); ok {
+		t.Fatal("branch leak")
+	}
+	plan := preview(t, a, b)
+	if plan.Base != f.root.ID() || len(plan.Combined) != 2 || len(plan.Impact.Steps) != 2 || len(plan.Conflicts) != 0 {
+		t.Fatal(plan.ChangeSet)
+	}
+	t.Logf("new combined outputs: %v", plan.Combined)
+	plan.Combined = nil
+	plan.Changes[0].After.Value[0] = 'x'
+	if _, err := plan.Apply(ctx); !errors.Is(err, branch.ErrReview) {
+		t.Fatal(err)
+	}
+	current, err := branch.Open(ctx, f.db, "main", f.rules...)
+	if err != nil || current.ID() != a.ID() {
+		t.Fatal(err)
+	}
+	merged, err := plan.ApplyReviewed(ctx)
+	if err != nil || !slices.Equal(merged.Parents(), []string{a.ID(), b.ID()}) {
+		t.Fatal(err)
+	}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.db, err = kf.Open(f.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := slices.Clone(f.rules)
+	rules[0].Eval = func(context.Context, *dependency.View) (dependency.Fields, error) {
+		t.Fatal("re-evaluated on restore")
+		return nil, nil
+	}
+	restored, err := branch.Open(ctx, f.db, "main", rules...)
+	if err != nil || restored.ID() != merged.ID() {
+		t.Fatal(err)
+	}
+	if v, _ := restored.Graph().Get("report", "text"); string(v) != "true" {
+		t.Fatal(string(v))
+	}
+	if v, _ := restored.Get("b"); string(v) != "yes" {
+		t.Fatal(string(v))
+	}
+	other, err := branch.Open(ctx, f.db, "research", f.rules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.Preview(ctx, other, "agent"); !errors.Is(err, branch.ErrAlreadyMerged) {
+		t.Fatal(err)
+	}
+	update := set(t, other, "note", "next")
+	p := preview(t, restored, update)
+	if p.Base != other.ID() || len(p.Changes) != 1 || p.Impact.Reused != 2 {
+		t.Fatal(p.ChangeSet)
+	}
+	apply(t, p)
+}
+
+func TestDecisionConflicts(t *testing.T) {
+	f := setup(t)
+	a := set(t, f.root, "a", "yes")
+	other := fork(t, f.root, "other")
+	claim := branch.Edit{Key: "note", Value: []byte("depends on a")}
+	other = apply(t, edit(t, other, claim, func(v *dependency.View) {
+		v.Get("decision", "a")
+		v.Projected(branch.Space, "a")
+		v.Pin("data", "x")
+	}))
+	for _, p := range []*branch.Plan{preview(t, a, other), preview(t, other, a)} {
+		if len(p.Conflicts) != 2 || p.Conflicts[0].Key != "note" || p.Conflicts[0].Premise == nil {
+			t.Fatal(p.ChangeSet)
+		}
+		p.Conflicts = nil
+		if _, err := p.ApplyReviewed(ctx); !errors.Is(err, branch.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	untouched := apply(t, edit(t, fork(t, f.root, "pass-only"), claim, func(v *dependency.View) { v.Get("decision", "pass") }))
+	p := preview(t, a, untouched)
+	if len(p.Conflicts) != 0 || p.Impact.Reused != 2 {
+		t.Fatal(p.ChangeSet)
+	}
+	apply(t, p)
+}
+
+func TestWritesAndCAS(t *testing.T) {
+	f := setup(t)
+	base := set(t, f.root, "k", "base")
+	a := set(t, base, "k", "left")
+	b := apply(t, edit(t, fork(t, base, "other"), branch.Edit{Key: "k", Delete: true}, nil))
+	p := preview(t, a, b)
+	if len(p.Conflicts) != 1 || p.Candidate() != nil || !p.Conflicts[0].Source.Delete {
+		t.Fatal(p.ChangeSet)
+	}
+	if _, err := p.ApplyReviewed(ctx); !errors.Is(err, branch.ErrConflict) {
+		t.Fatal(err)
+	}
+	same := fork(t, base, "same")
+	identical := set(t, same, "k", "left")
+	if identical.ID() != a.ID() {
+		t.Fatal("identical commit not deduplicated")
+	}
+	both := set(t, identical, "extra", "yes")
+	p = preview(t, a, both)
+	if len(p.Conflicts) != 0 || len(p.Impact.Steps) != 0 {
+		t.Fatal(p.ChangeSet)
+	}
+	stale := edit(t, a, branch.Edit{Key: "new"}, nil)
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for _, plan := range []*branch.Plan{stale, p} {
+		wg.Go(func() { _, err := plan.Apply(ctx); results <- err })
+	}
+	wg.Wait()
+	x, y := <-results, <-results
+	if !((x == nil && errors.Is(y, branch.ErrStale)) || (y == nil && errors.Is(x, branch.ErrStale))) {
+		t.Fatal(x, y)
+	}
+}
+
+func TestInvalidOrCancelledDecision(t *testing.T) {
+	f := setup(t)
+	if _, err := f.root.Edit(ctx, "actor", func(v *dependency.View) ([]branch.Edit, error) {
+		return []branch.Edit{{Key: "a", Value: []byte("invalid")}}, nil
+	}); err == nil {
+		t.Fatal("bad rule result")
+	}
+	p := edit(t, f.root, branch.Edit{Key: "empty", Value: []byte{}}, nil)
+	stop, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := p.Apply(stop); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	n := apply(t, p)
+	if v, ok := n.Get("empty"); !ok || len(v) != 0 {
+		t.Fatal("empty mistaken for delete")
+	}
+	if _, err := f.root.Fork(ctx, "main"); !errors.Is(err, branch.ErrStale) {
+		t.Fatal(err)
+	}
+}
