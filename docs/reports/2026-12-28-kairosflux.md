@@ -1252,3 +1252,31 @@ go test ./dependency -run '^$' -bench '^BenchmarkRuleFanout$' -benchtime=128x -c
 go test ./profile -run '^$' -bench '^BenchmarkSparseGroupSubscriptions$' -benchtime=512x -count=3 -benchmem
 GOMEMLIMIT=2GiB go test -tags=integration ./semantic -run '^TestAttributionFanout$' -count=1 -timeout=120s -v
 ```
+
+### 01:59 同一画像换了证据，怎样移交订阅（358713c）
+
+当两方都更正付款人时，画像的“有付款记录”可以保持为真，但证据必须切换到新付款人。回环 A2A 用例跟踪了这次转移、回执更新、转为待证后撤回和旧版本回看。只读取布尔值的下游在值不变时复用，读取证明的规则重新计算。这里仍由调用方显式提交新视图，未覆盖离线订阅投递。
+
+此前一次换证就复制整个字段反向表，多条规则一起转移时又逐条复制共享列表。现在依照拓扑顺序积累每个字段增删的规则编号，成功后每份列表只归并一次，只复制涉及的桶。每约 16 条规则一个桶，上限 1024 桶。桶布局不进入存档。宽度 8、16、32、64 的预试中，128 条规则单次换证中位耗时为 2414、2643、2964、3184 ns，8192 条为 4946、4518、4491、5168 ns，选 16 兼顾两档。
+
+下表比较上轮 2fefed3 和 358713c，同一份测试代码、ABBA 顺序，每版两进程各三组，报告六组中位数。单线程内存图操作，含变更传播，不含 HTTP 或持久化。单条换证每档每版 1536 批，共同换证 384 批。延迟单位 μs，吞吐由平均批耗时折算。
+
+|规则与变动|批/s 前→后|p50 前→后|p95 前→后|p99 前→后|B/批 前→后|分配次数/批 前→后|
+|---|---:|---:|---:|---:|---:|---:|
+|128 单条换证|232045→296648|2.96→2.65|7.02→4.42|27.77→10.85|25816→12272|43→50|
+|8192 单条换证|8349→199840|46.79→2.98|416.60→12.71|491.75→38.98|1321218→20736|73→51|
+|32768 单条换证|2779→135364|169.60→4.46|1145.50→17.57|1288.50→48.54|5265664→40192|169→51|
+|2048 共同换证|177→451|5588.50→2202.50|6057→2460|6258→2609|41000524→5424456|46759→42636|
+|8192 单条固定依赖，长测|460193→420345|1.48→1.56|4.08→4.77|7.06→11.00|9792→9808|37→37|
+|8192 触发一条固定规则，长测|459664→456830|1.44→1.46|4.23→4.25|8.25→8.23|9728→9744|39→39|
+
+单条换证测试进程峰值 RSS 从 91.2 MB 降至 61.5–62.7 MB。所有批次校验通过，另有随机差分、16 个并发分支重建与恢复、取消、批量撤回测试。每组共同换证仅 64 批，p99 接近最大值。固定依赖两项各 393216 批，第一项吞吐回退约 8.7%，第二项约 0.6%。8192 条规则全部触发且依赖不变时，768 批平均耗时中位数从 7.89 增至 8.04 ms。下一步优先复测固定依赖寻址开销，不能将换证增益外推到所有画像更新。
+
+go vet ./...、全仓测试和 dependency、profile/...、semantic、skills/selection 竞态测试通过。原始日志在 /tmp/kf-night-1227/subs3-*，脚本 subs3-run、subs3-stable 和 subs3-summary.py。复现旧版时仅移入 subscribers_bench_test.go。
+
+```sh
+go test ./dependency -run '^$' -bench '^BenchmarkPatchRoute$' -benchtime=256x -count=3 -benchmem
+go test ./dependency -run '^$' -bench '^BenchmarkSharedRoute$' -benchtime=64x -count=3 -benchmem
+go test ./dependency -run '^$' -bench '^BenchmarkPatchRoute$/^rules=8192$/^dynamic=false$' -benchtime=65536x -count=3 -benchmem
+go test -race ./semantic -run '^TestAttributionWithdrawal$/follow_the_current_payer'
+```
