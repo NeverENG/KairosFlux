@@ -243,6 +243,10 @@ func (p *probe) verify(ctx context.Context, terms []string, maxRows int) ([]LogE
 // until handles are pinned. Losing a sidecar afterwards is just a cache miss.
 func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, error) {
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, nil, os.ErrClosed
+	}
 	// Compaction builds outside this lock. Publishing the replacement
 	// must wait for all readers of the old metadata to acquire file refs.
 	m.sst.mu.RLock()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"slices"
 	"sync/atomic"
 )
@@ -69,6 +70,8 @@ func (c *TermCursor) ReadLimit(ctx context.Context, maxRows int) ([]LogEntry, Pr
 	select {
 	case c.gate <- struct{}{}:
 		defer func() { <-c.gate }()
+	case <-c.engine.stopCh:
+		return nil, ProbeStats{}, os.ErrClosed
 	case <-ctx.Done():
 		return nil, ProbeStats{}, ctx.Err()
 	}
@@ -104,6 +107,10 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) 
 	}
 	m := c.engine
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, ProbeStats{}, os.ErrClosed
+	}
 	current := termView{m.sst.snapshot.Load(), m.termEpoch}
 	ok := m.unchanged(prev, current)
 	m.mu.RUnlock()

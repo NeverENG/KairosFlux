@@ -113,6 +113,10 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 	// 一半的新节点，读出错值甚至解引用空指针。SSTable 查找不持锁——它要读磁盘，持锁会让
 	// 写入停等 I/O；dirty 一经交换便不再被写入，故也无需持锁。
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, os.ErrClosed
+	}
 	if m.active == nil || m.active.head == nil {
 		m.mu.RUnlock()
 		return nil, ErrMemTableUnavailable
@@ -231,6 +235,10 @@ func overlapsOlder(meta *SSTableMeta, older []*SSTableMeta) bool {
 func (m *Engine) pinScan(start, end []byte, bestEffort bool) ([]entryIterator, error) {
 	// 锁内：拷出两张内存表在范围内的条目。
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, os.ErrClosed
+	}
 	activeEntries := collectRange(m.active, start, end)
 	dirtyEntries := collectRange(m.dirty, start, end)
 	// 在同一视图内取得文件引用。只在构造迭代器时固定元数据，

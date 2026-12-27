@@ -93,6 +93,21 @@ func TestHTTPRefreshAndRetraction(t *testing.T) {
 	if err != nil || string(payload) != `{"ref":"M0"}` {
 		t.Fatal(err, string(payload))
 	}
+
+	// A closed source cannot certify freshness, even on a warm cache hit.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Refresh(ctx, srv.Client(), srv.URL, archive, scope, "profiles"); err == nil || got != nil {
+		t.Fatal("returned a fresh receipt from a closed source", got, err)
+	}
+	archived, err := evidence.Open(ctx, archive, b.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := archived.Resolve(delta.Changes[1].After); err != nil || string(v) != `{"ref":"M0"}` {
+		t.Fatal("lost independent historical evidence", string(v), err)
+	}
 }
 
 // Keep the same key and matching token while changing the supporting version.
