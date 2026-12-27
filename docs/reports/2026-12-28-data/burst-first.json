@@ -1,0 +1,197 @@
+{
+  "mode": "burst",
+  "base": "22feb8c9a770585f1b453c8d9d4d87d9a483640f",
+  "current": "f70f57fd6f6b3142a90e30557b13e29f21b48251",
+  "environment": [
+    "go version go1.26.12 darwin/arm64",
+    "Darwin arm64",
+    "GOMAXPROCS=default GOMEMLIMIT=2GiB"
+  ],
+  "logical_keys": 10000000,
+  "rounds": [
+    {
+      "run": "current-1",
+      "peak_rss_bytes": 203636736,
+      "min_free_kib": 820714468,
+      "resource_samples": 9,
+      "latency_ms": {
+        "writes": {
+          "n": 1536,
+          "p50": 3.8657,
+          "p95": 7.8003,
+          "p99": 8.2667
+        },
+        "stable": {
+          "n": 432,
+          "p50": 1.3805,
+          "p95": 2.7658,
+          "p99": 3.2235
+        },
+        "lateStable": {
+          "n": 48,
+          "p50": 1.2895,
+          "p95": 3.1235,
+          "p99": 3.7278
+        },
+        "changed": {
+          "n": 144,
+          "p50": 3.6814,
+          "p95": 8.2237,
+          "p99": 9.9251
+        },
+        "lateChanged": {
+          "n": 16,
+          "p50": 3.8835,
+          "p95": 9.9976,
+          "p99": 9.9976
+        }
+      },
+      "stats": {
+        "checked": 672.0,
+        "versions": 1600.0,
+        "http/s": 5212.67,
+        "versions/s": 13780.88,
+        "B/req": 48716.0,
+        "allocs/req": 460.0
+      }
+    },
+    {
+      "run": "base-1",
+      "peak_rss_bytes": 209354752,
+      "min_free_kib": 820723244,
+      "resource_samples": 9,
+      "latency_ms": {
+        "writes": {
+          "n": 1536,
+          "p50": 3.9528,
+          "p95": 7.7491,
+          "p99": 7.7948
+        },
+        "stable": {
+          "n": 432,
+          "p50": 1.4584,
+          "p95": 2.595,
+          "p99": 2.9983
+        },
+        "lateStable": {
+          "n": 48,
+          "p50": 1.2984,
+          "p95": 3.4018,
+          "p99": 3.6525
+        },
+        "changed": {
+          "n": 144,
+          "p50": 3.8712,
+          "p95": 10.7243,
+          "p99": 10.9675
+        },
+        "lateChanged": {
+          "n": 16,
+          "p50": 3.8375,
+          "p95": 8.0175,
+          "p99": 8.0175
+        }
+      },
+      "stats": {
+        "checked": 672.0,
+        "versions": 1600.0,
+        "http/s": 4851.22,
+        "versions/s": 9644.98,
+        "B/req": 49995.0,
+        "allocs/req": 474.0
+      }
+    },
+    {
+      "run": "base-2",
+      "peak_rss_bytes": 213516288,
+      "min_free_kib": 820714340,
+      "resource_samples": 9,
+      "latency_ms": {
+        "writes": {
+          "n": 1536,
+          "p50": 3.8341,
+          "p95": 8.2503,
+          "p99": 9.4862
+        },
+        "stable": {
+          "n": 432,
+          "p50": 1.5431,
+          "p95": 3.0144,
+          "p99": 3.5783
+        },
+        "lateStable": {
+          "n": 48,
+          "p50": 2.0161,
+          "p95": 3.342,
+          "p99": 3.7825
+        },
+        "changed": {
+          "n": 144,
+          "p50": 3.7225,
+          "p95": 8.1187,
+          "p99": 13.9627
+        },
+        "lateChanged": {
+          "n": 16,
+          "p50": 3.8711,
+          "p95": 8.0172,
+          "p99": 8.0172
+        }
+      },
+      "stats": {
+        "checked": 672.0,
+        "versions": 1600.0,
+        "http/s": 4459.32,
+        "versions/s": 9683.25,
+        "B/req": 50222.0,
+        "allocs/req": 482.0
+      }
+    },
+    {
+      "run": "current-2",
+      "peak_rss_bytes": 202113024,
+      "min_free_kib": 820713280,
+      "resource_samples": 9,
+      "latency_ms": {
+        "writes": {
+          "n": 1536,
+          "p50": 3.8485,
+          "p95": 9.0977,
+          "p99": 9.8719
+        },
+        "stable": {
+          "n": 432,
+          "p50": 1.51,
+          "p95": 3.4169,
+          "p99": 3.9871
+        },
+        "lateStable": {
+          "n": 48,
+          "p50": 2.1787,
+          "p95": 4.497,
+          "p99": 4.7077
+        },
+        "changed": {
+          "n": 144,
+          "p50": 3.7923,
+          "p95": 10.7974,
+          "p99": 12.772
+        },
+        "lateChanged": {
+          "n": 16,
+          "p50": 6.8139,
+          "p95": 10.7528,
+          "p99": 10.7528
+        }
+      },
+      "stats": {
+        "checked": 672.0,
+        "versions": 1600.0,
+        "http/s": 4784.07,
+        "versions/s": 14407.43,
+        "B/req": 45320.0,
+        "allocs/req": 430.0
+      }
+    }
+  ]
+}
