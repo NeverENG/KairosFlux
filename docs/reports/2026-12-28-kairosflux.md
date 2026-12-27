@@ -1,6 +1,8 @@
 # KairosFlux 夜间优化报告 · 2026-12-28
 
-进行中。上海时间 12 月 27 日 17:58 开始。运行环境为 Apple M5 Pro、24 GiB 内存、macOS arm64、Go 1.26.12。工作负载使用临时数据库、合成数据和本地回环 HTTP。基线内核为 `bd192a0`，千万行入口为 `8b21496`，仅扩大数据规模。
+[阅读早报与下一步验收目标](2026-12-28-summary.md) · [千万键对照](#cycle) · [最终版验收](#final) · [逐轮结果](2026-12-28-data/)
+
+实验已结束。下文按时间保留各轮观察与当时的待办，后续复测以最终验收为准。上海时间 12 月 27 日 17:58 开始。运行环境为 Apple M5 Pro、24 GiB 内存、macOS arm64、Go 1.26.12。工作负载使用临时数据库、合成数据和本地回环 HTTP。基线内核为 `bd192a0`，千万行入口为 `8b21496`，仅扩大数据规模。
 
 ## 判定产品能否交付的三个问题
 
@@ -210,6 +212,8 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 
 进程峰值 RSS 22.6–22.8 → 21.9–22.4 MiB。仅覆盖稳定超限请求，不能外推至成功刷新、HTTP/2 或跨机负载。通过三轮 A2A 和技能竞态测试、全量测试及 vet。复现用 `go test ./skills/selection -run '^$' -bench '^BenchmarkOversizedRefresh$/http' -benchtime=1500x -benchmem -timeout=2m`。日志位于本机 `/tmp/kf-night-1227/reject-*.log`。
 
+<a id="join"></a>
+
 ## 19:25 · 两个 Agent 能否共同解释并撤回一项画像判断
 
 新增 [evidence.Join](../../evidence/join.go)（`b94fd48`）。两个 Agent 分别刷新并校验自己的快照，接收方把同一业务范围内不同来源的证据归档到第三份清单。保留各源位置、完整性和原始引用。同名来源或不同窗口直接拒绝。已验证与直接多源 Capture 生成相同快照 ID。
@@ -226,7 +230,9 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 
 复现用 `go test ./skills/selection -run '^TestCrossSourceProfile$' -count=100 -v -timeout=2m`，按状态与结论分组统计 elapsed_us。通过三轮 evidence、profile 与 selection 竞态测试、全量测试和 vet。原始日志在本机 `/tmp/kf-night-1227/join-*.log`。
 
-## 19:38 · 账户持有人和付款人的画像分离
+<a id="identity"></a>
+
+· 账户持有人和付款人的画像分离
 
 [归因查询](../../profile/attribution/attribution.go)（`4b3a178`）把角色谓词和完整账户版本引用固定在事件分组中。读取时，Ontology 负责确认会员到目标账户的映射。Profile 单独回答事件是否成立。身份待证或冲突时没有可归属的结果，身份成立但事件缺证时返回 unknown。联合证明可以追溯到桥记录与事件见证。业务角色和目标版本由授权适配器提供。
 
@@ -1006,7 +1012,9 @@ go test ./service -run '^$' -bench '^BenchmarkStandaloneCloseCut$' -benchtime=10
 
 **千万条回环复核**。以上节完整 BenchmarkDistinctTenMillion 在本轮与 eb27aeb 上做新旧旧新四轮，11,316 个独立画像 A2A 请求、48 次源端修订全部通过。新版本每轮含建库 28.08–28.73 s，峰值 RSS 195–203 MB。32 路热读 29,518–30,308 → 27,305–29,933 请求/s，新版 p50/p95/p99 为 0.436–0.505 / 2.036–2.118 / 2.465–2.720 ms。首次发布 p99 从 880–881 ms 到 879–1,110 ms。修订后无关画像 p99 原 0.633–0.674 ms，新版两次分别为 0.712 和 3.937 ms，出现尾延迟波动。两次不足以归因，不能据此保证稳定亚毫秒。数据见 multi-select-{seal1,current2,current3,seal2}.log。下一步在网络层检查请求排队、取消及失联后的资源释放，保留对 32 路首次发布和无关画像尾延迟的专项复测。
 
-### 00:48 · KairNet v1 分派队列关停（cffd88e）
+<a id="transport"></a>
+
+· KairNet v1 分派队列关停（cffd88e）
 
 **观察与修复**。128 路各提交 64 个带独立计数的已解码帧，在每路完成首 16 个投递后放行余下请求，同时关闭工作池。8 个 worker、每队列 64 个位置，每版 30 轮共 245,760 帧。bd192a0 遗留 13,008 帧，直接前版 b744080 遗留 12,020 帧，两版都是 30/30 轮出错，漏处理数与退出后队列中的残留数相等。原因是停机通知和可写队列在同一个 select 中同时就绪，发送者仍可能把请求送给已经退出的 worker。
 
@@ -1213,7 +1221,9 @@ go test ./profile -run '^$' -bench '^BenchmarkSparseGroupSubscriptions$' -bencht
 GOMEMLIMIT=2GiB go test -tags=integration ./semantic -run '^TestAttributionFanout$' -count=1 -v -timeout=120s
 ```
 
-### 01:48 · 只复制被修订的规则页（2fefed3）
+<a id="dependency"></a>
+
+· 只复制被修订的规则页（2fefed3）
 
 **原理**。依赖规则沿拓扑序执行，下游只能追加到当前位置之后。第一次改写某页时复制节点头，整轮只需记住当前可写页。未触碰的页可由多个旧分支共享。输出字节和读集沿用原有不可变约束。每页 64 个节点，尾页按实际长度分配。检查点继续按原规则顺序展平，保存时会多分配一份节点头数组。见 [KFP 006](../proposals/006-dependency.md)。
 
@@ -1517,7 +1527,9 @@ go test -race ./storage ./semantic ./service ./skills/selection -timeout=4m
 GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkPressureExtendedTenMillion$' -benchtime=1x -v -timeout=125s
 ```
 
-### 03:20 后台合并在连续发布后能否收敛
+<a id="debt"></a>
+
+后台合并在连续发布后能否收敛
 
 发现一个确定的调度缺口。八个快照流在维护锁被占用时发布了 256 张表，容量为一的通知通道保留了一次待处理唤醒，加上已在等待锁的一轮，合并线程总共只消化了两组。停止写入后等了三秒，仍有 250 张表，继续等待也没有新信号。cea01c0 保留非阻塞唤醒，每次后台刷盘或快照导入成功才增加一次工作预算。消费者取走当时累计的预算，每轮仍按层选最旧的连续四张表，轮间释放文件锁。无进展即停，关闭时放弃排队工作，打开旧库不会主动启动全库整理。预算不跨重启保存。
 
@@ -1742,7 +1754,9 @@ GOMEMLIMIT=2GiB go test ./semantic -run '^$' -bench '^BenchmarkMergeTenMillion$'
 
 本轮全仓测试、vet、storage、semantic 和 skills/selection 三包竞态测试均通过。下一步验证更贴近线上修订的情形。在两张有序表前插入一条独立记录，观察后面未变的完整组有多少仍能复用。现阶段源和目标都要对齐组首，一条插入就可能使后续组全部重新计算。优先对照零偏移、偏移一行、跨块偏移和大量更新交错四种负载，再判断跨组搬移是否值得增加复杂度。
 
-## 04:30 · 一条无关写入不再使后续千万画像重新解析
+<a id="reuse"></a>
+
+· 一条无关写入不再使后续千万画像重新解析
 
 **复现。** 在既有 611 张表之外，另写一张表，只含一条排序最靠前、没有语义词项的元数据。前一版要求输入与输出的 4096 行分组同时对齐。虽然没有更新任何画像，可复用行数却从近 2000 万变成了零。
 
@@ -1917,7 +1931,9 @@ go test -race ./skills/changes ./profile/attribution ./semantic -run '^Test(Reje
 
 全仓 go vet 与 go test 通过。定向竞态测试及四档 BenchmarkPagedAttribution 的单次竞态运行均通过，竞态运行数据不计入性能表。
 
-## 05:08 · 让接收画像的 Agent 有自己的持久收件箱
+<a id="inbox"></a>
+
+· 让接收画像的 Agent 有自己的持久收件箱
 
 上一轮的限制是接收端必须在内存拼齐一整批，并且需要自行处理本地落库、重启与重放。这对提醒 Agent 有直接影响。付款人的身份依据撤回后，Agent 如果恰好重启，需要能找到撤回发生在哪一版、原先依赖哪份证明，以及后续是否恢复。
 
@@ -2088,7 +2104,9 @@ go test -race ./storage -run '^TestTermOverlay' -count=50
 
 本轮全仓 go test、go vet 及存储层 Term、Probe、Cursor 定向竞态测试均通过。
 
-## 05:37 · 版本与指针共用一次 WAL 同步
+<a id="pair"></a>
+
+· 版本与指针共用一次 WAL 同步
 
 前一轮读得更快，但源库写入确认 p99 比夜初慢 1.70 ms。跟踪单机路径发现，每次版本写入都顺序等待两个持久化屏障，一次写不可变版本，一次写 `:current`。即使后台支持 group commit，单个调用方仍需先等第一个请求完成才能提交第二个。证据块和快照清单也重复经过这条路径。
 
@@ -2245,7 +2263,9 @@ GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkProjectedWrite$' -
 GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenMillion$' -benchtime=1x -benchmem -v -timeout=140s
 ```
 
-## 06:06 · 离线 Agent 能查到某次撤回针对谁吗
+<a id="lookup"></a>
+
+· 离线 Agent 能查到某次撤回针对谁吗
 
 举例来说，提醒 Agent 在批次 1 收到了别名 A 的有效证明，批次 2 有上万项变化，批次 3 又恢复了。用户追问第二批时，直接读最新状态会漏掉撤回，完整 Replay 每次要验证和解码 48 个块。现在可调用 `box.Lookup(ctx, 2, alias)`，返回这一批的变更与检查点，可将 Withdrawn 和第一批 Proof 对上。若成功但变更为 nil，只能说明这批没有该别名的变化。Pending 是归属待证，Unknown 是身份已经确认但事实尚无法判定，两者必须分开。要读证据原文仍需对应来源的授权。
 
@@ -2378,7 +2398,9 @@ GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenM
 
 HTTP 刷新 4,737 → 4,826 请求/s，写入 9,421 → 10,132 版本/s，计时区间独立。变更组 p99 从 14.35 降至 11.93 ms，未变组反而从 3.12 升至 3.79 ms。每请求分摊 47,743 → 50,770 B、452 → 473 次分配。峰值 RSS 199–203 → 212–217 MiB。对单条或空结果，省下的发布工作很少。仅有两轮，写路径没有直接调整，不把写入波动归因于凭据。下一步应分别测量事件密集切片和单对象订阅，并核对单对象尾延迟与资源回归能否复现。
 
-## 06:36 · A2A 消息编码与小结果尾延迟
+<a id="http"></a>
+
+· A2A 消息编码与小结果尾延迟
 
 上一轮小结果订阅在千万键下出现 p99 反向波动。本轮把小型回执往返、真实分页交付、数据库写后刷新拆开测量。先用 `e72bc25` 的 BenchmarkReceiptCall 把存储移出计时区，回环发送序号和 64 字符摘要，响应逐次核对。分配采样覆盖 36,000 个请求，约 916 MiB 中有 296 MiB 落在 net/http 的传输缓冲池，另有 JSON 中间对象和报头分配。传输池仍由标准库管理，不能把其全部开销算到 JSON 上。
 
@@ -2441,7 +2463,9 @@ GOMEMLIMIT=1GiB go test ./semantic -run '^$' -bench '^BenchmarkPagedAttribution$
 GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenMillion$' -benchtime=1x -benchmem -v -timeout=140s
 ```
 
-## 06:47 · 固定版本的千万键最终对照
+<a id="cycle"></a>
+
+· 固定版本的千万键最终对照
 
 此前各节按实验顺序记录了不同中间版本，临时脚本和测试目录无法长期保留。本轮将两项核心复现实验移入仓库。下述 base 固定为夜初 `bd192a0`，current 固定为完成 A2A 编码优化的 `04a7771`。同一台 Apple M5 Pro、24 GiB、Go 1.26.12，GOMEMLIMIT=6GiB，默认并行度，串行按 ABBA 执行。每次在新进程、新目录按相同顺序造数，无随机输入。把候选版测试入口和造数文件移植到基线，混合测试仅移除旧版本没有的零值配置字段。测试不会切换工作区版本。
 
@@ -2505,7 +2529,9 @@ echo "$D"
 
 两套脚本均完整跑过。额外对日志副本模拟缺阶段、样本数不符、缺重启标志、缺索引计数等 8 种不完整结果，导出器全部拒绝。原始日志在本机 /tmp/kf-night-1227/closing 下的 kf-cycle.5FQSQHfy 和 kf-mixed.eLezjZfl。仓库保留去除临时路径的 JSON，复核上表无需访问本机。
 
-## 06:58 · 把 64 写者尖峰拆到每次 WAL 同步
+<a id="trace"></a>
+
+· 把 64 写者尖峰拆到每次 WAL 同步
 
 上文正式跨版本复测截至 04a7771。后续给 WAL 加 Go 运行时跟踪区域，观测合批、同步及每批请求数，不记录键或值。默认不开启记录，测试通过 `-burst.trace` 单独采集预热后到重开前的窗口。写入路径仍按相同的提交顺序、批次上限与持久化规则工作。
 
@@ -2547,7 +2573,9 @@ go tool trace -d=parsed "$D/trace.out" | python3 scripts/burst-trace.py > "$D/wa
 GOMEMLIMIT=2GiB go test ./service -run '^$' -bench '^BenchmarkVersionBurst$' -benchtime=16384x -benchmem -timeout=65s
 ```
 
-## 07:05 · 最后一次 WAL 调整后的整体验收
+<a id="final"></a>
+
+· 最后一次 WAL 调整后的整体验收
 
 代码验证截止 `f70f57f`。在 `04a7771` 之后，运行时代码只变更了 storage/wal.go，增加 trace 观测和大批合并时限选择。前面的直接 SSTable 建表、审计和游标实验不经 WAL，仍引用其原始版本。这里补测经过 WAL 的链路。所有性能对照均关闭跟踪。
 
