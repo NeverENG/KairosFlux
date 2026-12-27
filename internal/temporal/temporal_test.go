@@ -2,9 +2,24 @@ package temporal
 
 import (
 	"encoding/hex"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
+
+func TestVersionStorageKeyFormat(t *testing.T) {
+	const logical = "用户:v123:current"
+	for _, seq := range []uint64{0, 1, 9, 10, 99, 100, math.MaxInt64, 1 << 63, math.MaxUint64} {
+		key := VersionStorageKey(logical, seq)
+		if key != fmt.Sprintf("%s:v%020d", logical, seq) {
+			t.Fatalf("incompatible key %q", key)
+		}
+		if name, n, ok := ParseVersionStorageKey(key); !ok || name != logical || n != seq {
+			t.Fatal(name, n, ok)
+		}
+	}
+}
 
 func TestVersionStorageKeyRoundTrip(t *testing.T) {
 	storage := VersionStorageKey("quote:2026-08-17:600000", 3)

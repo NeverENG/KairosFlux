@@ -57,6 +57,9 @@ func NewTemporalStore(store TemporalRawStore) *TemporalStore {
 }
 
 func (s *TemporalStore) lockFor(logical string) *sync.Mutex {
+	if v, ok := s.seqLocks.Load(logical); ok {
+		return v.(*sync.Mutex)
+	}
 	v, _ := s.seqLocks.LoadOrStore(logical, &sync.Mutex{})
 	return v.(*sync.Mutex)
 }
@@ -177,7 +180,8 @@ func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, 
 	}
 
 	currentKey := temporal.CurrentStorageKey(logical)
-	currentVal := temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: v.PayloadHash()})
+	// 指针绑定已编码进版本记录的同一份摘要，避免在两次写入之间再读一遍调用方的负载。
+	currentVal := temporal.EncodeCurrentValue(temporal.CurrentValue{Seq: seq, PayloadHash: v.PersistedHash})
 	if err := s.store.Write(Command{
 		Type:  CommandPut,
 		Key:   []byte(currentKey),

@@ -29,9 +29,9 @@ import (
 // ":" 混淆，也便于 ParseVersionStorageKey 用 LastIndex 精确切分。
 const versionSep = ":v"
 
-// versionSeqWidth 版本号定宽位数：20 位十进制足够 10^20 次写入，且保证版本键的
-// 字典序 = 数值序（LSM 扫描天然按版本升序返回）。
-const versionSeqWidth = 20
+// 20 位补零覆盖全部 uint64 序号，使版本键的字典序与数值序一致。
+const versionPadding = "00000000000000000000"
+const versionSeqWidth = len(versionPadding)
 
 // Version 是逻辑记录的一个不可变版本。
 type Version struct {
@@ -55,7 +55,9 @@ type Version struct {
 
 // VersionStorageKey 返回某版本在存储层的键。
 func VersionStorageKey(logical string, seq uint64) string {
-	return logical + versionSep + fmt.Sprintf("%0*d", versionSeqWidth, seq)
+	var buf [versionSeqWidth]byte
+	digits := strconv.AppendUint(buf[:0], seq, 10)
+	return logical + versionSep + versionPadding[:versionSeqWidth-len(digits)] + string(digits)
 }
 
 // ParseVersionStorageKey 从存储键切回 logical key 与版本号。不合法返回 ok=false。
