@@ -1,8 +1,9 @@
 package fold
 
 import (
-	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"testing"
+
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
 func TestStreamNeedsContiguousVerifiedLeaves(t *testing.T) {

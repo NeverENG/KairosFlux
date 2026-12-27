@@ -45,7 +45,7 @@ func (s *Stream) Observe(k, v []byte) []byte {
 	id := rest[:64]
 	idx, e1 := strconv.ParseUint(rest[65:81], 16, 63)
 	count, e2 := strconv.ParseUint(rest[82:], 16, 63)
-	if e1 != nil || e2 != nil || count < 2 || idx >= count || key != Key(id, int(idx), int(count)) {
+	if e1 != nil || e2 != nil || count < 2 || count > FanIn || idx >= count || key != Key(id, int(idx), int(count)) {
 		return nil
 	}
 	if idx == 0 {
