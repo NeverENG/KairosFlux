@@ -157,34 +157,36 @@ func (q *queue) Push(x any)        { *q = append(*q, x.(int)) }
 func (q *queue) Pop() any          { last := len(*q) - 1; i := (*q)[last]; *q = (*q)[:last]; return i }
 
 func (g *Graph) seeds(f facts, emit func(Read)) error {
-	d, err := g.facts.snapshot.Diff(f.snapshot)
-	if err != nil {
-		return err
-	}
-	membership := map[string]bool{}
-	for _, c := range d.Changes {
-		p := c.Before
-		if p.Seq == 0 {
-			p = c.After
+	if g.facts.snapshot != f.snapshot {
+		d, err := g.facts.snapshot.Diff(f.snapshot)
+		if err != nil {
+			return err
 		}
-		emit(Read{Version, p.Source, p.Key})
-		if c.Before.PayloadHash != c.After.PayloadHash {
-			emit(Read{Content, p.Source, p.Key})
+		membership := map[string]bool{}
+		for _, c := range d.Changes {
+			p := c.Before
+			if p.Seq == 0 {
+				p = c.After
+			}
+			emit(Read{Version, p.Source, p.Key})
+			if c.Before.PayloadHash != c.After.PayloadHash {
+				emit(Read{Content, p.Source, p.Key})
+			}
+			if c.Before.Seq == 0 || c.After.Seq == 0 {
+				membership[p.Source] = true
+			}
 		}
-		if c.Before.Seq == 0 || c.After.Seq == 0 {
-			membership[p.Source] = true
+		for source := range membership {
+			emit(Read{Membership, source, ""})
 		}
-	}
-	for source := range membership {
-		emit(Read{Membership, source, ""})
-	}
-	for id, c := range f.cuts {
-		old := g.facts.cuts[id]
-		if old.Complete() != c.Complete() {
-			emit(Read{Coverage, id, ""})
-		}
-		if old.Position() != c.Position() {
-			emit(Read{Cursor, id, ""})
+		for id, c := range f.cuts {
+			old := g.facts.cuts[id]
+			if old.Complete() != c.Complete() {
+				emit(Read{Coverage, id, ""})
+			}
+			if old.Position() != c.Position() {
+				emit(Read{Cursor, id, ""})
+			}
 		}
 	}
 	for id, old := range g.facts.external {

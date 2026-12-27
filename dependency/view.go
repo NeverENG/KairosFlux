@@ -4,6 +4,7 @@ package dependency
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"unicode/utf8"
 
@@ -147,4 +148,20 @@ func (v *View) Get(id, name string) ([]byte, bool) {
 	}
 	v.reads[Read{Output, id, name}] = true
 	return field(v.g.nodes[j].Values, name)
+}
+
+// Observe traces a one-shot decision against this immutable graph. The
+// callback may inspect all rule outputs without registering another rule.
+func (g *Graph) Observe(fn func(*View) error) ([]Read, error) {
+	if g == nil || fn == nil {
+		return nil, ErrInvalid
+	}
+	v := &View{g: g, index: len(g.nodes), reads: map[Read]bool{}}
+	if err := fn(v); err != nil {
+		return nil, err
+	}
+	if v.err != nil {
+		return nil, v.err
+	}
+	return slices.SortedFunc(maps.Keys(v.reads), compare), nil
 }

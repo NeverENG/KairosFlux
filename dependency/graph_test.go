@@ -249,3 +249,24 @@ func TestFieldCutoffAndSourceIsolation(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestObserveDecision(t *testing.T) {
+	m := memory{}
+	m.write("which", "absent")
+	g, err := Build(context.Background(), m.input(t, "1", true), rule("a", choose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, err := g.Observe(func(v *View) error {
+		v.Get("a", "v")
+		v.Projected("notes", "missing")
+		v.Get("a", "v")
+		return nil
+	})
+	if err != nil || len(reads) != 2 || len(g.Subscribers(reads[0])) != 0 {
+		t.Fatal(reads, err)
+	}
+	if _, err := g.Observe(func(v *View) error { v.Get("unknown", "v"); return nil }); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
