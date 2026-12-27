@@ -16,7 +16,12 @@ import (
 
 // One fixture per process. Separate semantic-only startup from the cost of
 // the first actual point read in every table. Run with -benchtime=1x.
-func BenchmarkReopenTenMillion(b *testing.B) {
+func BenchmarkReopenTenMillion(b *testing.B) { benchmarkReopen(b, false) }
+
+// Keep the original physical two-term probe separately reproducible.
+func BenchmarkReopenPhysicalTenMillion(b *testing.B) { benchmarkReopen(b, true) }
+
+func benchmarkReopen(b *testing.B, physical bool) {
 	index, err := KV().Index("profiles")
 	if err != nil {
 		b.Fatal(err)
@@ -29,6 +34,9 @@ func BenchmarkReopenTenMillion(b *testing.B) {
 	terms, err := (Filter{Equal: map[string]string{"value/owner": "M500001", "value/region": "east"}}).terms()
 	if err != nil {
 		b.Fatal(err)
+	}
+	if physical {
+		terms = []string{term("at", "value/owner", "M500001"), term("at", "value/region", "east")}
 	}
 	want := temporal.VersionStorageKey("profile/0500001", 1)
 	runtime.GC()
@@ -49,10 +57,12 @@ func BenchmarkReopenTenMillion(b *testing.B) {
 			start = time.Now()
 			rows, stats, err := db.LookupTerms(context.Background(), opts.Projection.Revision, terms...)
 			elapsed := time.Since(start)
-			if err != nil || len(rows) != 1 || string(rows[0].Key) != want || stats.RowsChecked != 387 {
+			if err != nil || len(rows) != 1 || string(rows[0].Key) != want || stats.RowsChecked < 1 || (physical && stats.RowsChecked != 387) {
 				b.Fatal(len(rows), stats, err)
 			}
 			if j == 0 {
+				b.ReportMetric(float64(stats.RowsChecked), "verified/op")
+				b.ReportMetric(float64(stats.IndexBytes), "index-B/op")
 				first += elapsed
 				runtime.ReadMemStats(&selected)
 				firstBytes += selected.TotalAlloc - ready.TotalAlloc

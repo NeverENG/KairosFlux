@@ -112,7 +112,10 @@ func (f Filter) terms() ([]string, error) {
 		if !valid(path) || !valid(v) {
 			return nil, belief.ErrInvalid
 		}
-		out = append(out, term("at", path, v))
+		// Every positional token is also emitted without its path. Their
+		// independent signature bits reduce collisions without a format change.
+		// Keep the positional term: the same value elsewhere is not a match.
+		out = append(out, term("at", path, v), term("any", v))
 	}
 	for _, v := range f.Contains {
 		if !valid(v) {
