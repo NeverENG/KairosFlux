@@ -90,7 +90,7 @@ func TestAttributionReplay(t *testing.T) {
 		return
 	}
 	r := replayCase{Dir: t.TempDir()}
-	if !t.Run("publish", func(t *testing.T) { r.publish(t) }) {
+	if !t.Run("publish", func(t *testing.T) { inputs := r.publish(t); r.interrupt(t, inputs) }) {
 		return
 	}
 	raw, err := json.Marshal(r)
@@ -219,6 +219,7 @@ func (r replayCase) replay(t *testing.T) {
 	start := time.Now()
 	tr := restore(r.Paid)
 	elapsed := time.Since(start)
+	r.resumeFeed(t, archive, bindings, rules)
 	d, err := tr.Explain("payer/0")
 	if err != nil || d.Proof != r.Proof || len(d.Identity.Evidence) != 2 || d.Result == nil || d.Result.Value != profile.True {
 		t.Fatal(d, err)
