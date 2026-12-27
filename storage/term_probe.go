@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math/bits"
 	"os"
 	"slices"
 	"sort"
@@ -43,6 +44,7 @@ type probe struct {
 	project Projection
 	buffer  *bufio.Reader
 	want    signature
+	columns []uint8
 	stats   ProbeStats
 	// Only possible hits survive each generation.
 	hits    map[string][]byte
@@ -289,32 +291,50 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, []termRow, err
 	return tables, mem, nil
 }
 
+// The first stripe estimates each column's density for this table.
+// Subsequent stripes intersect sparse columns first. This changes only
+// read order: a verified empty intersection remains empty regardless of
+// unread columns, and shadowed keys are handled by scanWithMatches.
 func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) bool {
+	if first == 0 {
+		p.columns = p.columns[:0]
+		p.want.columns(func(col int) { p.columns = append(p.columns, uint8(col)) })
+	}
 	for i := range out {
 		out[i] = ^uint64(0)
 	}
 	size := 8*len(out) + 4
 	var buf [stripeBlocks*8 + 4]byte
-	ok := f != nil
-	p.want.columns(func(col int) {
-		if !ok {
-			return
-		}
-		offset := int64(first/stripeBlocks)*128*(stripeBlocks*8+4) + int64(col*size)
+	var density [128]uint16
+	if f == nil {
+		p.stats.FallbackBlocks += len(out)
+		return false
+	}
+	for _, col := range p.columns {
+		offset := int64(first/stripeBlocks)*128*(stripeBlocks*8+4) + int64(int(col)*size)
 		n, err := f.ReadAt(buf[:size], offset)
 		p.stats.IndexBytes += n
 		if err != nil || termCRC(seed, offset, buf[:size-4]) != binary.LittleEndian.Uint32(buf[size-4:]) {
-			ok = false
-			return
+			p.stats.FallbackBlocks += len(out)
+			return false
 		}
+		var live uint64
 		for j := range out {
-			out[j] &= binary.LittleEndian.Uint64(buf[j*8:])
+			word := binary.LittleEndian.Uint64(buf[j*8:])
+			if first == 0 {
+				density[col] += uint16(bits.OnesCount64(word))
+			}
+			out[j] &= word
+			live |= out[j]
 		}
-	})
-	if !ok {
-		p.stats.FallbackBlocks += len(out)
+		if live == 0 && first != 0 {
+			return true
+		}
 	}
-	return ok
+	if first == 0 && len(out) == stripeBlocks {
+		slices.SortFunc(p.columns, func(a, b uint8) int { return int(density[a]) - int(density[b]) })
+	}
+	return true
 }
 
 func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
