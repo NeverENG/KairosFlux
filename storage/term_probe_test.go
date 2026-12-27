@@ -104,6 +104,10 @@ func TestTermProjectionRevisions(t *testing.T) {
 	db := NewEngine(Options{Dir: t.TempDir(), MaxCompactionSize: 3, Projection: wordIndex()})
 	defer db.Close()
 	rng := rand.New(rand.NewSource(12))
+	var cursors [7]*TermCursor
+	for i := range cursors {
+		cursors[i] = db.TrackTerms("words/1", fmt.Sprint(i))
+	}
 	for round := range 25 {
 		for range 75 {
 			k := []byte(fmt.Sprint(rng.Intn(250)))
@@ -131,6 +135,10 @@ func TestTermProjectionRevisions(t *testing.T) {
 				return true
 			})
 			rows, _, err := db.LookupTerms(context.Background(), "words/1", term)
+			tracked, _, trackErr := cursors[i].Read(context.Background())
+			if trackErr != nil || !slices.EqualFunc(rows, tracked, func(a, b LogEntry) bool { return string(a.Key) == string(b.Key) && string(a.Value) == string(b.Value) }) {
+				t.Fatal("cursor diverged", round, term, trackErr)
+			}
 			for _, r := range rows {
 				got = append(got, string(r.Key))
 			}

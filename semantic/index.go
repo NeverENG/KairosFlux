@@ -140,6 +140,45 @@ func (i Index) Select(ctx context.Context, db IndexedReader, position string, f 
 	if err != nil {
 		return evidence.Source{}, stats, err
 	}
+	return i.bind(ctx, db, position, rows, stats)
+}
+
+// Watch is a pull-based selection. Read again after writes and pass the
+// returned Source to Snapshot.Advance to preserve old evidence.
+type Watch struct {
+	index  Index
+	db     evidence.Reader
+	cursor *storage.TermCursor
+}
+
+type TrackingReader interface {
+	evidence.Reader
+	TrackTerms(revision string, terms ...string) *storage.TermCursor
+}
+
+func (i Index) Watch(db TrackingReader, f Filter) (*Watch, error) {
+	if db == nil || i.revision == "" {
+		return nil, belief.ErrInvalid
+	}
+	terms, err := f.terms()
+	if err != nil {
+		return nil, err
+	}
+	return &Watch{i, db, db.TrackTerms(i.revision, terms...)}, nil
+}
+
+func (w *Watch) Read(ctx context.Context, position string) (evidence.Source, storage.ProbeStats, error) {
+	if w == nil || w.cursor == nil || !valid(position) {
+		return evidence.Source{}, storage.ProbeStats{}, belief.ErrInvalid
+	}
+	rows, stats, err := w.cursor.Read(ctx)
+	if err != nil {
+		return evidence.Source{}, stats, err
+	}
+	return w.index.bind(ctx, w.db, position, rows, stats)
+}
+
+func (i Index) bind(ctx context.Context, db evidence.Reader, position string, rows []storage.LogEntry, stats storage.ProbeStats) (evidence.Source, storage.ProbeStats, error) {
 	cut := evidence.Cut{Name: i.source, Position: position, Refs: make([]evidence.Ref, 0, len(rows))}
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {

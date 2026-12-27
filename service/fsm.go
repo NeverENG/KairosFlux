@@ -465,3 +465,8 @@ func (k *KVServer) Derived(id [32]byte) ([]byte, bool) { return k.storage.Derive
 func (k *KVServer) LookupTerms(ctx context.Context, revision string, terms ...string) ([]storage.LogEntry, storage.ProbeStats, error) {
 	return k.storage.LookupTerms(ctx, revision, terms...)
 }
+
+// TrackTerms retains a caller-owned prefix for repeated queries.
+func (k *KVServer) TrackTerms(revision string, terms ...string) *storage.TermCursor {
+	return k.storage.TrackTerms(revision, terms...)
+}

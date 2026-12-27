@@ -17,14 +17,14 @@ var ErrProjection = errors.New("storage: missing or incompatible term projection
 
 type ProbeStats struct {
 	MemoryRows, IndexBytes, BlocksRead, BlocksSkipped, ShadowBlocks, FallbackBlocks, RowsChecked int
-	AnchorBlocks, HiddenRows                                                                     int
+	AnchorBlocks, HiddenRows, ReusedTables                                                       int
 }
 
 type termTable struct {
-	minKey []byte
-	path   string
-	file   *os.File
-	index  *blockIndex
+	meta  *SSTableMeta
+	path  string
+	file  *os.File
+	index *blockIndex
 }
 
 type probe struct {
@@ -41,6 +41,10 @@ type probe struct {
 // LookupTerms returns the exact intersection in physical key order. Signatures
 // select candidates; only the latest visible value is decoded for verification.
 func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
+	return m.probeTerms(ctx, nil, revision, terms...)
+}
+
+func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
 	p := probe{project: m.opts.Projection, hits: map[string][]byte{}}
 	project := m.opts.Projection
 	if !project.enabled() || project.Revision != revision || len(terms) == 0 {
@@ -63,9 +67,23 @@ func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...stri
 	if err != nil {
 		return nil, p.stats, err
 	}
-	for _, t := range tables {
+	skip := prev.reuse(tables)
+	p.stats.ReusedTables = skip
+	if skip > 0 {
+		p.hits = maps.Clone(prev.hits)
+	}
+	for _, t := range tables[skip:] {
 		if err := p.scan(ctx, t, revision); err != nil {
 			return nil, p.stats, err
+		}
+	}
+	var next termPrefix
+	if prev != nil {
+		next.hits = retain(p.hits)
+		if next.hits != nil {
+			for _, t := range tables {
+				next.files = append(next.files, t.meta)
+			}
 		}
 	}
 	for k, v := range mem {
@@ -80,10 +98,14 @@ func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...stri
 		for k := range p.hits {
 			p.anchors[project.Anchor([]byte(k))] = nil
 		}
-		for _, t := range tables {
+		start := prev.anchorStart(skip, p.anchors)
+		for _, t := range tables[start:] {
 			if err := p.scan(ctx, t, revision); err != nil {
 				return nil, p.stats, err
 			}
+		}
+		if next.hits != nil {
+			next.anchors = retain(p.anchors)
 		}
 		for k := range p.anchors {
 			if v, exists := p.memory[k]; exists {
@@ -116,7 +138,13 @@ func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...stri
 			out = append(out, LogEntry{Key: []byte(k), Value: bytes.Clone(v)})
 		}
 	}
-	return out, p.stats, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, p.stats, err
+	}
+	if prev != nil {
+		*prev = next
+	}
+	return out, p.stats, nil
 }
 
 // Capture memory and metadata together. File retirement is excluded only
@@ -159,7 +187,7 @@ func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]b
 		if err != nil {
 			return tables, nil, err
 		}
-		tables = append(tables, termTable{meta.MinKey, path, f, m.sst.getBlockIndex(path)})
+		tables = append(tables, termTable{meta, path, f, m.sst.getBlockIndex(path)})
 	}
 	return tables, mem, nil
 }
@@ -232,7 +260,7 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 		keys = p.anchors
 	}
 	for key := range keys {
-		if bytes.Compare([]byte(key), t.minKey) < 0 {
+		if bytes.Compare([]byte(key), t.meta.MinKey) < 0 {
 			continue
 		}
 		i := sort.Search(len(blocks), func(i int) bool { return bytes.Compare(blocks[i].LastKey, []byte(key)) >= 0 })

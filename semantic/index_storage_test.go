@@ -36,18 +36,28 @@ func TestSemanticBlockPruning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	query := func(n int) {
+	cursor := db.TrackTerms(p.Revision, terms...)
+	query := func(n int) storage.ProbeStats {
 		t.Helper()
-		rows, stats, err := db.LookupTerms(context.Background(), p.Revision, terms...)
+		rows, stats, err := cursor.Read(context.Background())
 		t.Logf("matches=%d stats=%+v", len(rows), stats)
-		if err != nil || len(rows) != n || stats.BlocksRead+stats.AnchorBlocks > 50 || stats.BlocksSkipped < 460 {
+		if err != nil || len(rows) != n || stats.BlocksRead+stats.AnchorBlocks > 50 || (stats.ReusedTables == 0 && stats.BlocksSkipped < 460) {
 			t.Fatal(err, stats)
 		}
+		return stats
 	}
 	query(1)
+	if got := query(1); got.BlocksRead+got.AnchorBlocks+got.IndexBytes != 0 || got.ReusedTables != 1 {
+		t.Fatal(got)
+	}
 	put(8192, 2, 100000)
+	query(0)
 	db.Flush()
-	query(0)
+	if got := query(0); got.ReusedTables != 1 {
+		t.Fatal(got)
+	}
 	db.CompactSSTable(0)
-	query(0)
+	if got := query(0); got.ReusedTables != 0 {
+		t.Fatal(got)
+	}
 }

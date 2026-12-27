@@ -46,7 +46,14 @@ func TestIndexEvidenceAndReplay(t *testing.T) {
 		}
 		return src
 	}
-	src := selectAt("1", 1)
+	watch, err := index.Watch(db, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _, err := watch.Read(ctx, "1")
+	if err != nil || len(src.Refs) != 1 {
+		t.Fatal(err, src)
+	}
 	pin := src.Refs[0]
 	if pin.Key != "event:0" {
 		t.Fatal(pin)
@@ -56,7 +63,11 @@ func TestIndexEvidenceAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	put("event:0", `{"tag":"red"}`)
-	next, err := old.Advance(ctx, archive, selectAt("2", 0))
+	delta, _, err := watch.Read(ctx, "2")
+	if err != nil || len(delta.Refs) != 0 {
+		t.Fatal(err, delta)
+	}
+	next, err := old.Advance(ctx, archive, delta)
 	if err != nil {
 		t.Fatal(err)
 	}

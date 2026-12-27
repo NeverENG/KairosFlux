@@ -532,3 +532,8 @@ func (e *Engine) CurrentVersion(logical string) (Version, bool, error) {
 func (e *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]storage.LogEntry, storage.ProbeStats, error) {
 	return e.kv.LookupTerms(ctx, revision, terms...)
 }
+
+// TrackTerms retains a caller-owned prefix for repeated queries.
+func (e *Engine) TrackTerms(revision string, terms ...string) *storage.TermCursor {
+	return e.kv.TrackTerms(revision, terms...)
+}
