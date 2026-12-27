@@ -1,0 +1,170 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func wordIndex() Projection {
+	return Projection{"words/1", func(_, v []byte, emit func(string)) error {
+		for word := range strings.FieldsSeq(string(v)) {
+			emit(word)
+		}
+		return nil
+	}}
+}
+
+func TestTermProbeStripes(t *testing.T) {
+	ctx := context.Background()
+	opts := Options{Dir: t.TempDir(), MaxMemTableSize: 10000, MaxCompactionSize: 2, Projection: wordIndex()}
+	db := NewEngine(opts)
+	defer func() { db.Close() }()
+	check := func(want ...string) ProbeStats {
+		t.Helper()
+		got, stats, err := db.LookupTerms(ctx, opts.Projection.Revision, "blue", "rare")
+		var keys []string
+		for _, r := range got {
+			keys = append(keys, string(r.Key))
+		}
+		if err != nil || !slices.Equal(want, keys) {
+			t.Fatal(keys, stats, err)
+		}
+		return stats
+	}
+	for i := range 8201 {
+		v := "blue common"
+		if i%2 == 1 {
+			v = "red rare"
+		}
+		if i == 16 || i == 4096 || i == 8200 {
+			v = "blue rare"
+		}
+		if err := db.Put([]byte(fmt.Sprintf("%04d", i)), []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("0016", "4096", "8200")
+	db.Flush()
+	stats := check("0016", "4096", "8200")
+	t.Logf("8201 rows, 3 exact matches: %+v", stats)
+	if stats.BlocksRead != 3 || stats.BlocksSkipped != 126 || stats.RowsChecked != 3 {
+		t.Fatal(stats)
+	}
+	if err := db.Put([]byte("0016"), []byte("blue")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete([]byte("8200")); err != nil {
+		t.Fatal(err)
+	}
+	check("4096")
+	db.Flush()
+	if check("4096").ShadowBlocks != 1 {
+		t.Fatal("missed shadow")
+	}
+	db.CompactSSTable(0)
+	if check("4096").BlocksRead != 1 {
+		t.Fatal("stale postings")
+	}
+	db.Close()
+	db = NewEngine(opts)
+	check("4096")
+	path := db.sst.Metas()[0].Filepath + termSuffix
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data[:128*(stripeBlocks*8+4)])
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := check("4096"); got.FallbackBlocks != 64 {
+		t.Fatal(got)
+	}
+	db.Close()
+	opts.Projection.Revision = "words/2"
+	db = NewEngine(opts)
+	if check("4096").FallbackBlocks != 129 {
+		t.Fatal("revision mismatch")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if check("4096").FallbackBlocks != 129 {
+		t.Fatal("missing sidecar")
+	}
+}
+
+func TestTermProjectionRevisions(t *testing.T) {
+	db := NewEngine(Options{Dir: t.TempDir(), MaxCompactionSize: 3, Projection: wordIndex()})
+	defer db.Close()
+	rng := rand.New(rand.NewSource(12))
+	for round := range 25 {
+		for range 75 {
+			k := []byte(fmt.Sprint(rng.Intn(250)))
+			var err error
+			if rng.Intn(4) == 0 {
+				err = db.Delete(k)
+			} else {
+				err = db.Put(k, []byte(fmt.Sprint(rng.Intn(7))))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if round%2 == 0 {
+			db.Flush()
+			db.CompactSSTable(0)
+		}
+		for i := range 7 {
+			term := fmt.Sprint(i)
+			var want, got []string
+			db.ScanRange(nil, nil, func(k, v []byte) bool {
+				if string(v) == term {
+					want = append(want, string(k))
+				}
+				return true
+			})
+			rows, _, err := db.LookupTerms(context.Background(), "words/1", term)
+			for _, r := range rows {
+				got = append(got, string(r.Key))
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatal(round, term, err, got, want)
+			}
+		}
+	}
+}
+
+func TestTermProjectionError(t *testing.T) {
+	bad := errors.New("decode")
+	p := wordIndex()
+	p.Terms = func(_, v []byte, emit func(string)) error {
+		if string(v) == "bad" {
+			return bad
+		}
+		emit(string(v))
+		return nil
+	}
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	key := []byte("key")
+	if err := db.Put(key, []byte("bad")); err != nil {
+		t.Fatal(err)
+	}
+	db.Flush()
+	if _, _, err := db.LookupTerms(context.Background(), p.Revision, "x"); err != bad {
+		t.Fatal(err)
+	}
+	if err := db.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _, err := db.LookupTerms(context.Background(), p.Revision, "x"); err != nil || len(rows) != 0 {
+		t.Fatal(err, rows)
+	}
+}

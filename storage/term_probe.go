@@ -1,0 +1,236 @@
+package storage
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"sort"
+)
+
+var ErrProjection = errors.New("storage: missing or incompatible term projection")
+
+type ProbeStats struct {
+	MemoryRows, IndexBytes, BlocksRead, BlocksSkipped, ShadowBlocks, FallbackBlocks, RowsChecked int
+}
+
+type termTable struct {
+	path  string
+	file  *os.File
+	index *blockIndex
+}
+
+type probe struct {
+	want  signature
+	stats ProbeStats
+	// Only possible hits survive each generation. Nil marks a memory shadow.
+	hits map[string][]byte
+}
+
+// LookupTerms returns the exact intersection in physical key order. Signatures
+// select candidates; only the latest visible value is decoded for verification.
+func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
+	p := probe{hits: map[string][]byte{}}
+	project := m.opts.Projection
+	if !project.enabled() || project.Revision != revision || len(terms) == 0 {
+		return nil, p.stats, ErrProjection
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, p.stats, err
+	}
+	wanted := map[string]bool{}
+	for _, t := range terms {
+		p.want.add(t)
+		wanted[t] = true
+	}
+	tables, mem, err := p.pin(ctx, m)
+	defer func() {
+		for _, t := range tables {
+			m.sst.closeRef(t.path)
+		}
+	}()
+	if err != nil {
+		return nil, p.stats, err
+	}
+	for _, t := range tables {
+		if err := p.scan(ctx, t, revision); err != nil {
+			return nil, p.stats, err
+		}
+	}
+	for k, v := range mem {
+		if v == nil {
+			delete(p.hits, k)
+		} else {
+			p.hits[k] = v
+		}
+	}
+	var out []LogEntry
+	for _, k := range slices.Sorted(maps.Keys(p.hits)) {
+		if err := ctx.Err(); err != nil {
+			return nil, p.stats, err
+		}
+		v := p.hits[k]
+		p.stats.RowsChecked++
+		remaining := maps.Clone(wanted)
+		if err := project.Terms([]byte(k), v, func(t string) { delete(remaining, t) }); err != nil {
+			return nil, p.stats, err
+		}
+		if len(remaining) == 0 {
+			out = append(out, LogEntry{Key: []byte(k), Value: bytes.Clone(v)})
+		}
+	}
+	return out, p.stats, ctx.Err()
+}
+
+// Capture memory and metadata together. File retirement is excluded only
+// until handles are pinned. Losing a sidecar afterwards is just a cache miss.
+func (p *probe) pin(ctx context.Context, m *Engine) ([]termTable, map[string][]byte, error) {
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
+	m.mu.RLock()
+	metas := m.sst.Metas()
+	mem := map[string][]byte{}
+	for _, sl := range []*SkipList{m.dirty, m.active} {
+		if sl == nil {
+			continue
+		}
+		for k, sig := range sl.terms {
+			p.stats.MemoryRows++
+			var v []byte
+			if sig.covers(p.want) {
+				v, _ = sl.search([]byte(k))
+			}
+			mem[k] = v
+		}
+	}
+	m.mu.RUnlock()
+	var tables []termTable
+	for _, meta := range metas {
+		if err := ctx.Err(); err != nil {
+			return tables, nil, err
+		}
+		path := meta.Filepath
+		f, err := m.sst.openRef(path)
+		if err != nil {
+			return tables, nil, err
+		}
+		tables = append(tables, termTable{path, f, m.sst.getBlockIndex(path)})
+	}
+	return tables, mem, nil
+}
+
+func (p *probe) masks(f *os.File, seed uint32, first int, out []uint64) {
+	for i := range out {
+		out[i] = ^uint64(0)
+	}
+	size := 8*len(out) + 4
+	var buf [stripeBlocks*8 + 4]byte
+	ok := f != nil
+	p.want.columns(func(col int) {
+		if !ok {
+			return
+		}
+		offset := int64(first/stripeBlocks)*128*(stripeBlocks*8+4) + int64(col*size)
+		n, err := f.ReadAt(buf[:size], offset)
+		p.stats.IndexBytes += n
+		if err != nil || termCRC(seed, offset, buf[:size-4]) != binary.LittleEndian.Uint32(buf[size-4:]) {
+			ok = false
+			return
+		}
+		for j := range out {
+			out[j] &= binary.LittleEndian.Uint64(buf[j*8:])
+		}
+	})
+	if !ok {
+		p.stats.FallbackBlocks += len(out)
+		for i := range out {
+			out[i] = ^uint64(0)
+		}
+	}
+}
+
+func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
+	it := &sstableIterator{r: bufio.NewReaderSize(nil, iterReadBufSize)}
+	if t.index == nil || len(t.index.entries) == 0 {
+		it.dataEnd = sstableDataEnd(t.file)
+		it.r.Reset(&readAtReader{f: t.file})
+		p.stats.FallbackBlocks++
+		for it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			p.apply(it, true)
+		}
+		if it.Err() != nil {
+			return it.Err()
+		}
+		if it.dataEnd > 0 && it.pos != it.dataEnd {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}
+	f, _ := os.Open(t.path + termSuffix)
+	if f != nil {
+		defer f.Close()
+	}
+	seed := termSeed(t.path, revision)
+	blocks := t.index.entries
+	// A newer row with zero matching terms still invalidates an earlier hit.
+	// Force just the blocks whose key fences can hide those hits.
+	shadows := make([]bool, len(blocks))
+	for key := range p.hits {
+		i := sort.Search(len(blocks), func(i int) bool { return bytes.Compare(blocks[i].LastKey, []byte(key)) >= 0 })
+		if i < len(blocks) {
+			shadows[i] = true
+		}
+	}
+	var masks [stripeBlocks]uint64
+	for i := range blocks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i%stripeBlocks == 0 {
+			p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
+		}
+		mask := masks[i%stripeBlocks]
+		if mask == 0 {
+			if !shadows[i] {
+				p.stats.BlocksSkipped++
+				continue
+			}
+			p.stats.ShadowBlocks++
+		}
+		start, end := t.index.blockExtent(i)
+		if start < 0 || end <= start {
+			return io.ErrUnexpectedEOF
+		}
+		p.stats.BlocksRead++
+		it.pos, it.dataEnd = start, end
+		it.r.Reset(io.NewSectionReader(t.file, start, end-start))
+		row := 0
+		for it.Next() {
+			p.apply(it, mask&(1<<row) != 0)
+			row++
+		}
+		if it.Err() != nil {
+			return it.Err()
+		}
+		if it.pos != end || row > SSTableBlockSize || (i < len(blocks)-1 && row != SSTableBlockSize) {
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return nil
+}
+
+func (p *probe) apply(it *sstableIterator, candidate bool) {
+	if candidate && it.Value() != nil {
+		p.hits[string(it.Key())] = it.Value()
+	} else {
+		delete(p.hits, string(it.Key()))
+	}
+}
