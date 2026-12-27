@@ -79,3 +79,17 @@ Plan 不发出远端请求。Run 优先复用固定证据，随后检查修订�
 `ontology.Save(ctx, archive)` 以内容寻址保存基础快照 ID、解码版本、按角色与来源排序的归档引用和待查状态。使用 `model.OpenOntology(ctx, base, archive, id, archivesByDomain)` 恢复，已验证项从原 Study 重建。缺少必要归档会报错。待查项继续保留，网络凭据和调用历史不在清单内。
 
 目前支持结构化的单条记录、出向角色调查。它不能从任意自然语言生成开放式研究计划，也不能凭无标注数据发明可靠的业务名称。语义路径依赖内存索引，跨信任域隔离、规模上限和在线延迟尚未验证。
+
+## 7. 一笔付款应该进入谁的画像
+
+会员键与账户键可以完全不同。付款事件入库时，适配器需要给出获准的业务角色、当时的目标账户引用和业务对象。事件解码器通过 `attribution.Group(payer, accountRef, "book")` 生成分组。分组包含完整的角色谓词与目标引用，同名账户的另一版本不能自动继承历史事件。解码必须只依赖事件负载与固定定义，变更映射需更新 Definition.Revision。账户正常修订也会切断这一绑定，确认版本连续性之前应重新验证，不能仅凭键名沿用旧画像。
+
+读取时调用 `attribution.Lookup(index, ontology, payer, "m:M0", "book")`。身份与事件使用同一个 Scope，端点证据必须符合 Ontology 的完整性条件，事件证据可以是部分切片。
+
+| 返回状态 | 处理 |
+| --- | --- |
+| Identity.State 为 pending 或 conflicting | Result 为空，不对该会员归因。查看 Identity.Evidence 并补证 |
+| Identity.State 为 corroborated，Result.Value 为 unknown | 身份已核实，当前没有足够的事件证据判定 |
+| Identity.State 为 corroborated，Result.Value 为 true 或 false | 按 Profile 的见证与覆盖语义处理，并保留证明 |
+
+Decision 包含身份见证、事件快照 ID 和画像结果。Proof 把角色、身份见证和事件证明合成可比较的摘要，不能替代原始归档。身份和画像任一视图更新后需重新调用 Lookup。旧视图可供重放，当前没有自动撤回通知。见[角色与画像联测](../../semantic/attribution_test.go)。
