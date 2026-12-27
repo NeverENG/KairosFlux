@@ -51,6 +51,21 @@ def mixed(text):
     return dict(batches=200, operations_per_batch=20, stats=stats, reopened=201)
 
 
+def burst(text):
+    only(r"rows=10000000 tables=611$", text)
+    groups = {}
+    for name, n in dict(writes=1536, stable=432, lateStable=48, changed=144, lateChanged=16).items():
+        line = only(rf"group={name} n={n} p50=.* ms$", text)
+        lat = {k: float(v) for k, v in re.findall(r"(p\d+)=([0-9.]+)", line)}
+        require(lat["p50"] <= lat["p95"] <= lat["p99"], name)
+        groups[name] = dict(n=n, **lat)
+    totals = only(r"checked=672 versions=1600 http/s=.*$", text)
+    stats = {k: float(v) for k, v in re.findall(r"([\w/]+)=([0-9.]+)", totals)}
+    for k in ("http/s", "versions/s", "B/req", "allocs/req"):
+        require(stats[k] > 0, k)
+    return dict(latency_ms=groups, stats=stats)
+
+
 def read_round(directory, label, parse):
     text = (directory / f"{label}.log").read_text()
     require("PASS" in text.splitlines() and "FAIL" not in text, f"{label} failed")
@@ -72,8 +87,9 @@ def main():
     directory = parser.parse_args().directory
     header, *environment = (directory / "environment.txt").read_text().splitlines()
     mode, base, current = header.split()
-    parse = {"cycle": cycle, "mixed": mixed}[mode]
-    rounds = [read_round(directory, label, parse) for label in ORDER]
+    parse = {"cycle": cycle, "mixed": mixed, "burst": burst}[mode]
+    order = ("current-1", "base-1", "base-2", "current-2") if mode == "burst" else ORDER
+    rounds = [read_round(directory, label, parse) for label in order]
     print(json.dumps(dict(mode=mode, base=base, current=current, environment=environment,
                           logical_keys=10_000_000, rounds=rounds), indent=2))
 
