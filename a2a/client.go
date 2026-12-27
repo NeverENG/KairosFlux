@@ -11,7 +11,29 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 )
+
+// NewPooledClient makes an independent HTTP connection pool for repeated
+// calls to an agent. Reuse it across skills and call CloseIdleConnections
+// when retiring the agent. The timeout includes waiting for a connection.
+// connections bounds TCP connections per host, not concurrent HTTP/2 streams.
+// Use Limit on the server to bound in-flight skill invocations.
+func NewPooledClient(base *http.Transport, connections int, timeout time.Duration) (*http.Client, error) {
+	if base == nil || connections < 1 || timeout <= 0 {
+		return nil, ErrInvalidInput
+	}
+	tr := base.Clone()
+	tr.MaxConnsPerHost = connections
+	tr.MaxIdleConnsPerHost = connections
+	if tr.MaxIdleConns == 0 {
+		tr.MaxIdleConns = connections
+	}
+	if tr.IdleConnTimeout == 0 {
+		tr.IdleConnTimeout = 90 * time.Second
+	}
+	return &http.Client{Transport: tr, Timeout: timeout}, nil
+}
 
 // Call sends a single structured skill request to an operator-selected agent.
 // Authentication and timeouts are supplied by the client and context.

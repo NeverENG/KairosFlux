@@ -1,10 +1,14 @@
 package selection
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,43 +23,57 @@ import (
 func benchmarkRefreshClients(b *testing.B, read func() (*evidence.Snapshot, error), expected string) {
 	for _, workers := range []int{1, 8, 32} {
 		b.Run(fmt.Sprintf("clients=%d", workers), func(b *testing.B) {
-			durations := make([]time.Duration, b.N)
-			var wg sync.WaitGroup
-			start := make(chan struct{})
-			for w := range min(workers, b.N) {
-				wg.Go(func() {
-					<-start
-					for i := w; i < b.N; i += workers {
-						begin := time.Now()
-						got, err := read()
-						durations[i] = time.Since(begin)
-						if err != nil || got.ID() != expected {
-							b.Errorf("sample %d inconsistent: %v", i, err)
-							return
-						}
-					}
-				})
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			close(start)
-			wg.Wait()
-			b.StopTimer()
-			slices.Sort(durations)
-			for _, p := range []int{50, 95, 99} {
-				b.ReportMetric(float64(durations[(p*b.N+99)/100-1])/1e6, fmt.Sprintf("p%d-ms", p))
-			}
-			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
+			measureRefresh(b, workers, read, expected)
 		})
 	}
 }
 
+func measureRefresh(b *testing.B, workers int, read func() (*evidence.Snapshot, error), expected string) {
+	durations := make([]time.Duration, b.N)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for w := range min(workers, b.N) {
+		wg.Go(func() {
+			<-start
+			for i := w; i < b.N; i += workers {
+				begin := time.Now()
+				got, err := read()
+				durations[i] = time.Since(begin)
+				if err != nil {
+					b.Errorf("refresh %d: %v", i, err)
+					return
+				}
+				if got.ID() != expected {
+					b.Errorf("sample %d: snapshot %q, want %q", i, got.ID(), expected)
+					return
+				}
+			}
+		})
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	close(start)
+	wg.Wait()
+	b.StopTimer()
+	if b.Failed() {
+		return
+	}
+	slices.Sort(durations)
+	for _, p := range []int{50, 95, 99} {
+		b.ReportMetric(float64(durations[(p*b.N+99)/100-1])/1e6, fmt.Sprintf("p%d-ms", p))
+	}
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
+}
+
 // Keep table generation, initial publication and revision checks outside
 // the timed warm HTTP reads. All requests reopen the evidence archive.
-func BenchmarkRefreshMillion(b *testing.B)    { benchmarkProfileRefresh(b, 1_000_000) }
-func BenchmarkRefreshTenMillion(b *testing.B) { benchmarkProfileRefresh(b, 10_000_000) }
+func BenchmarkRefreshMillion(b *testing.B)    { benchmarkProfileRefresh(b, 1_000_000, false) }
+func BenchmarkRefreshTenMillion(b *testing.B) { benchmarkProfileRefresh(b, 10_000_000, false) }
 
-func benchmarkProfileRefresh(b *testing.B, count int) {
+func BenchmarkRefreshPoolMillion(b *testing.B)    { benchmarkProfileRefresh(b, 1_000_000, true) }
+func BenchmarkRefreshPoolTenMillion(b *testing.B) { benchmarkProfileRefresh(b, 10_000_000, true) }
+
+func benchmarkProfileRefresh(b *testing.B, count int, comparePools bool) {
 	idx, err := semantic.KV().Index("profiles")
 	if err != nil {
 		b.Fatal(err)
@@ -120,7 +138,13 @@ func benchmarkProfileRefresh(b *testing.B, count int) {
 	}
 	b.Logf("initial=%s", time.Since(start))
 	check(first, 1)
-	benchmarkRefreshClients(b, read, first.ID())
+	if !comparePools {
+		benchmarkRefreshClients(b, read, first.ID())
+	} else {
+		benchmarkPools(b, client, first.ID(), func(ctx context.Context, c *http.Client) (*evidence.Snapshot, error) {
+			return Refresh(ctx, c, srv.URL, archive, scope, "profiles")
+		})
+	}
 	for seq := uint64(2); seq <= 11; seq++ {
 		body := east
 		if seq%2 == 0 {
@@ -142,4 +166,31 @@ func benchmarkProfileRefresh(b *testing.B, count int) {
 	}
 	check(replay, 1)
 	b.Log("verified 10 revisions and replayed original snapshot")
+}
+
+// Count TCP dial attempts, including speculative dials never used by a
+// request. Run the uncapped control last to isolate ephemeral port pressure.
+// For sustained runs select only connections=8, 16 or 32.
+func benchmarkPools(b *testing.B, client *http.Client, expected string, read func(context.Context, *http.Client) (*evidence.Snapshot, error)) {
+	for _, limit := range []int{8, 16, 32, 0} {
+		b.Run(fmt.Sprintf("connections=%d", limit), func(b *testing.B) {
+			base := client.Transport.(*http.Transport).Clone()
+			base.IdleConnTimeout = 90 * time.Second
+			c := &http.Client{Transport: base, Timeout: client.Timeout}
+			if limit > 0 {
+				var err error
+				c, err = a2a.NewPooledClient(base, limit, client.Timeout)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			defer c.CloseIdleConnections()
+			var dials atomic.Int64
+			ctx := httptrace.WithClientTrace(b.Context(), &httptrace.ClientTrace{ConnectStart: func(_, _ string) { dials.Add(1) }})
+			measureRefresh(b, 32, func() (*evidence.Snapshot, error) {
+				return read(ctx, c)
+			}, expected)
+			b.ReportMetric(float64(dials.Load()), "dials")
+		})
+	}
 }
