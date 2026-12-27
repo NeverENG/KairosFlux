@@ -1074,3 +1074,27 @@ go test ./kairnet -run '^$' -bench '^BenchmarkV1DispatchLoopback$' -benchtime=32
 go test -race ./kairnet/... -run 'TestPending|TestHalfClose|TestClosedWriter|TestDispatchDuringDrain' -count=20 -timeout=75s
 go test -race -tags=integration ./kairnet -run '^TestHalfCloseNoReader$' -count=2 -timeout=25s -v
 ```
+
+### 01:07 · 满队列下的慢消费者隔离（0bde8bf）
+
+**复现**。一个 v1 worker 和一个排队名额，慢端持续保持 TCP 打开，不读、不发 EOF。服务端用 4 KiB 发送缓冲尝试写 64 × 256 KiB。慢端后续三帧占住队列和投递者，其他连接只能等待该 worker。实例指定 120 ms 读超时，原逻辑在建立连接时读取全局配置，导致实际写超时仍为 30 s。bd192a0 的单个正常客户端 12/12 超时，上一轮 4/4 超时。修复后 12/12 收到正确回包，p50/p95/p99 为 79.48/81.29/81.29 ms。
+
+**改动**。NewServerWithConfig 构造时冻结连接数、帧上限、普通发送队列容量和读写预算。新增 ConnWriteTimeoutMs，非正数沿用 ConnReadTimeoutMs，可单独设置短写超时并保留长读超时。两个监听器并行验证 1 与 2 个连接名额、512 与 4096 B 帧上限互不干扰。使用 config.New() 取得完整默认值，手填配置的 MaxConn=0 会拒绝所有连接。引擎服务模式使用自身配置的默认连接数 1000，进程配置文件中的 100 只作用于使用该配置的监听器。当前高层 Options 尚未单独暴露这些预算。
+
+**32 个正常客户端并发**。每波相同的一个慢端，发送队列开始堆积后等 40 ms，再建连并一起发出独立 256 B 回显请求，逐个核对。每版 ABBA 中两批各 8 波，正常端截止时间 600 ms。bd192a0 在独立测试进程内将全局 worker 数和队列深度设为 1，确保两侧资源相同。两侧均显式指定 120 ms 读超时，沿用读预算写入。下表分位只含正常端从发出请求到取回结果的时间，单位 ms。
+
+|版本|正确回包|正常端超时|成功 p50/p95/p99|两批总墙钟|进程峰值 RSS|
+|---|---:|---:|---|---:|---:|
+|bd192a0|0/512|512|无样本|10.88 s|22.4–22.7 MB|
+|0bde8bf|512/512|0|73.60/75.21/75.61|2.46 s|22.9–23.2 MB|
+
+基线失败耗时分位 601.47/602.18/602.20 ms，受客户端截止时间截断。修复后每波一次预期的慢端写超时，16 波全部回收连接。按测试进程墙钟折算约 208 个正确响应/s，包含启动、建连、固定等待和退出，不代表稳定吞吐。此项未采集每请求分配。单独设置读 30 s、写 120 ms 的验证也通过。写超时按单帧计，慢端持续缓慢读取仍可能占用 worker。对画像导出建议与交互式查询使用独立监听预算，避免大结果写入被过短的时限截断。该测试不覆盖 HTTP A2A。
+
+全量 go vet 和 go test、网络及 config、service、skills/selection 的 race、20 轮专项 race 通过。原始记录在 /tmp/kf-night-1227/limits-*.log、queue-{origin,final}{1,2}.log，对照脚本为 limits-run。
+
+```sh
+go test -race ./kairnet/... -run 'TestQueuedPeers|TestInstanceBackpressure|TestListenerLimits|TestLimitsSnapshot' -count=20 -timeout=90s
+go test ./kairnet -run '^TestQueuedPeers$' -v -count=8 -timeout=25s
+```
+
+**下一轮的独立失败用例**。强制 ClearConn 后注册表为空，Wait 仍有 32/32 次超时，goroutine 从 103 增至 135，最终 Stop 额外等待 5 秒。清空 map 后 Remove 无法配对之前的 WaitGroup.Add。下一轮优先处理强制退出的计数和等待者回收，再验证 accept 与 Stop 交叠。复现夹具独立于上述通过的测试，保留在 /tmp/kf-night-1227/registry_check_test.go、registry-check.json 和 registry-before.log。
