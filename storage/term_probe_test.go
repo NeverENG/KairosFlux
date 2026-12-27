@@ -209,3 +209,26 @@ func TestProbePinnedAnchors(t *testing.T) {
 	}
 	check("")
 }
+
+func TestProjectionOwnsMemory(t *testing.T) {
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: wordIndex()})
+	defer db.Close()
+	key, value := []byte("k"), []byte("old")
+	if err := db.Put(key, value); err != nil {
+		t.Fatal(err)
+	}
+	key[0] = 'z'
+	value[0] = 'n'
+	read, err := db.Get([]byte("k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read[1] = 'x'
+	for i := range 2 {
+		rows, _, err := db.LookupTerms(context.Background(), "words/1", "old")
+		if err != nil || len(rows) != 1 || string(rows[0].Value) != "old" {
+			t.Fatal(i, rows, err)
+		}
+		db.Flush()
+	}
+}

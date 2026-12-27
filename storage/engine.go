@@ -118,6 +118,9 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 		if val == nil {
 			return nil, ErrKeyNotFound
 		}
+		if m.opts.Projection.enabled() {
+			return bytes.Clone(val), nil
+		}
 		return val, nil
 	}
 
@@ -125,6 +128,9 @@ func (m *Engine) Get(key []byte) ([]byte, error) {
 		if val, found := dirty.search(key); found {
 			if val == nil {
 				return nil, ErrKeyNotFound
+			}
+			if m.opts.Projection.enabled() {
+				return bytes.Clone(val), nil
 			}
 			return val, nil
 		}
@@ -273,9 +279,13 @@ func (m *Engine) SnapshotLive() []LogEntry {
 
 // search 在跳表中查找指定 key，返回值和是否找到
 func (m *Engine) Put(key []byte, value []byte) error {
-	sig := m.opts.Projection.project(key, value)
 	full := int64(len(key)) + int64(len(value))
 	m.acquireCredit(full) // 字节级令牌桶背压：信用不足则阻塞
+	// A signature and its payload must remain immutable together.
+	if m.opts.Projection.enabled() {
+		key, value = bytes.Clone(key), bytes.Clone(value)
+	}
+	sig := m.opts.Projection.project(key, value)
 
 	m.mu.Lock()
 	if m.active == nil || m.active.head == nil {
@@ -323,6 +333,9 @@ func (m *Engine) InflightBytes() int64 {
 func (m *Engine) Delete(key []byte) error {
 	full := int64(len(key)) // 墓碑 value 为 nil
 	m.acquireCredit(full)
+	if m.opts.Projection.enabled() {
+		key = bytes.Clone(key)
+	}
 
 	m.mu.Lock()
 	if m.active == nil || m.active.head == nil {
