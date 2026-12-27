@@ -317,3 +317,40 @@ func TestDetachedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRewireWithEqualAnswer(t *testing.T) {
+	f := setup(t)
+	s, err := evidence.Open(ctx, f.db, f.root.Graph().SnapshotID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := dependency.Rule{ID: "policy", Revision: "1", Eval: func(ctx context.Context, v *dependency.View) (dependency.Fields, error) {
+		key, ok := v.Projected(branch.Space, "policy")
+		if !ok {
+			key = []byte("A")
+		}
+		b, _ := v.Projected(branch.Space, string(key))
+		return dependency.Fields{"signal": b}, nil
+	}}
+	root, err := branch.Create(ctx, f.db, "policy", "owner", dependency.Input{Snapshot: s}, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := set(t, set(t, root, "A", "7"), "B", "7")
+	research := set(t, fork(t, base, "research"), "policy", "B")
+	p := preview(t, base, research)
+	if len(p.Rewired) != 1 || len(p.Impact.Steps) != 1 || len(p.Impact.Steps[0].Changed) != 0 {
+		t.Fatal(p.ChangeSet)
+	}
+	merged := apply(t, p)
+	later, err := branch.Open(ctx, f.db, merged.Name(), rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := edit(t, later, branch.Edit{Key: "A", Value: []byte("8")}, nil); len(p.Impact.Steps) != 0 {
+		t.Fatal(p.ChangeSet)
+	}
+	if p := edit(t, later, branch.Edit{Key: "B", Value: []byte("8")}, nil); len(p.Impact.Steps) != 1 {
+		t.Fatal(p.ChangeSet)
+	}
+}

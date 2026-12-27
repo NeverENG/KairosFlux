@@ -37,6 +37,12 @@ type Conflict struct {
 	Base, Target, Source *Claim
 }
 
+// Rewire exposes a changed dependency path, even when no output changed.
+type Rewire struct {
+	Rule          string
+	Before, After []dependency.Read
+}
+
 // ChangeSet describes the source delta against Base and the simulated
 // propagation relative to Target. No simulation is possible for divergent writes.
 type ChangeSet struct {
@@ -46,6 +52,7 @@ type ChangeSet struct {
 	Conflicts            []Conflict
 	Impact               dependency.Report
 	Combined             []dependency.Read
+	Rewired              []Rewire
 }
 
 // Plan keeps publication data private. Mutating the displayed report cannot
@@ -151,6 +158,12 @@ func (p *Plan) simulate(ctx context.Context) error {
 	}
 	p.graph, p.Impact = graph, r
 	p.Applied = changes(b.tip.Claims, p.candidate.Claims)
+	for _, step := range r.Steps {
+		before, after := b.graph.Reads(step.Rule), graph.Reads(step.Rule)
+		if !slices.Equal(before, after) {
+			p.Rewired = append(p.Rewired, Rewire{step.Rule, before, after})
+		}
+	}
 	return nil
 }
 
