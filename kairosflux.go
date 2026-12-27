@@ -56,6 +56,7 @@ import (
 
 	"github.com/ChronoBrew/KairosFlux/config"
 	"github.com/ChronoBrew/KairosFlux/internal/aiplane"
+	"github.com/ChronoBrew/KairosFlux/internal/immutable"
 	"github.com/ChronoBrew/KairosFlux/internal/taskplane"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/kairnet"
@@ -519,6 +520,10 @@ func (w engineReadWriter) ListPrefix(prefix string, asOfNanos int64) ([]proto.Wr
 func (e *Engine) PutVersionedIf(logical string, expectedSeq uint64, payload []byte, writeNanos int64, source string, schemaVersion uint32) (uint64, bool, error) {
 	return e.temporal.PutVersionedIf(logical, expectedSeq, payload, writeNanos, source, schemaVersion)
 }
+
+// ArchiveConcurrency allows one immutable batch to submit up to 16 independent
+// creates together. Each write still waits for its own WAL acknowledgement.
+func (e *Engine) ArchiveConcurrency() int { return immutable.BatchSize }
 
 // Derived looks up an optional digest-checked compaction result.
 func (e *Engine) Derived(id [32]byte) ([]byte, bool) { return e.kv.Derived(id) }

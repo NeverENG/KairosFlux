@@ -21,6 +21,9 @@ type Version = immutable.Version
 type Reader = immutable.Reader
 
 // Archive is a trusted local version store. Reserve kf:evidence:v1: for this package.
+// An optional ArchiveConcurrency() int above one allows concurrent GetVersion
+// and PutVersionedIf calls on independent blocks. Wrappers with serial state
+// must not promote that method unless they synchronize their own state.
 type Archive = immutable.Archive
 
 type Ref struct {
@@ -211,6 +214,10 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 			changed[ch.After] = true
 		}
 	}
+	// Verify source pins serially, including duplicates. Only independent
+	// blocks may share a commit. Bound staging even for large source cuts.
+	var group [immutable.BatchSize]immutable.Record
+	pending := group[:0]
 	for _, c := range m.Cuts {
 		for _, r := range c.Refs {
 			if err := ctx.Err(); err != nil {
@@ -231,13 +238,17 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 			if _, ok := s.blocks[r.PayloadHash]; ok {
 				continue
 			}
-			if err := immutable.Put(a, block+r.PayloadHash, r.PayloadHash, data, "evidence"); err != nil {
-				return nil, err
-			}
+			pending = append(pending, immutable.Record{Key: block + r.PayloadHash, Hash: r.PayloadHash, Data: data})
 			s.blocks[r.PayloadHash] = data
+			if len(pending) == cap(pending) {
+				if err := immutable.PutAll(ctx, a, "evidence", pending); err != nil {
+					return nil, err
+				}
+				pending = pending[:0]
+			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := immutable.PutAll(ctx, a, "evidence", pending); err != nil {
 		return nil, err
 	}
 	if err := immutable.Put(a, root+s.id, s.id, raw, "evidence"); err != nil {
