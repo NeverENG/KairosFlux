@@ -35,7 +35,7 @@ func (b *Belief) evidenceKeys() []string {
 }
 
 // visitProof keeps the fingerprint and branch reads on the same dependency set.
-func (b *Belief) visitProof(visit func(source, key string)) {
+func (b *Belief) visitProof(visit func(source, key string), probe func(Match)) {
 	for _, k := range b.evidenceKeys() {
 		sources := b.rec.Trials[k].Sources
 		if !slices.Contains(sources, b.rec.Hypothesis.Domain) {
@@ -43,6 +43,14 @@ func (b *Belief) visitProof(visit func(source, key string)) {
 		}
 		for _, name := range sources {
 			visit(name, k)
+		}
+		if token := b.rec.Trials[k].Bucket; token != "" {
+			idx := b.index
+			keys := idx.buckets[token]
+			probe(Match{idx.spec.Source, token, idx.exhaustive(), len(keys)})
+			for _, key := range keys {
+				visit(idx.spec.Source, key)
+			}
 		}
 	}
 }
@@ -67,7 +75,7 @@ func (b *Belief) Receipt() Receipt {
 			pin = evidence.Ref{Source: name, Key: key}
 		}
 		_ = enc.Encode(pin)
-	})
+	}, func(m Match) { _ = enc.Encode(m) })
 	return Receipt{b.SnapshotID(), b.rec.Hypothesis.ID(), b.ID(), hex.EncodeToString(h.Sum(nil)), b.result.State}
 }
 
@@ -99,10 +107,17 @@ func (b *Belief) Stage(ctx context.Context, target *branch.Branch, actor, key st
 			v.Keys(b.rec.Hypothesis.Domain)
 			v.Complete(b.rec.Hypothesis.Domain)
 		}
+		trackedIndex := false
 		b.visitProof(func(source, key string) {
 			v.Pin(source, key)
 			if b.result.State != Refuted {
 				v.Complete(source)
+			}
+		}, func(m Match) {
+			if !trackedIndex {
+				v.Keys(m.Source)
+				v.Complete(m.Source)
+				trackedIndex = true
 			}
 		})
 		return []branch.Edit{{Key: key, Value: data}}, ctx.Err()
@@ -110,7 +125,7 @@ func (b *Belief) Stage(ctx context.Context, target *branch.Branch, actor, key st
 }
 
 // FromBranch checks the archived result before trusting any branch claim.
-func FromBranch(ctx context.Context, a evidence.Archive, head *branch.Branch, key string, p Program) (*Belief, error) {
+func FromBranch(ctx context.Context, a evidence.Archive, head *branch.Branch, key string, p Operator) (*Belief, error) {
 	if head == nil {
 		return nil, ErrInvalid
 	}

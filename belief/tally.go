@@ -33,6 +33,9 @@ func (b *Belief) decide() {
 	v := &b.result
 	views := b.snapshot.Sources()
 	v.Complete = views[b.rec.Hypothesis.Domain].Complete()
+	if b.index != nil {
+		v.Complete = v.Complete && b.index.exhaustive()
+	}
 	for source := range b.used {
 		v.Complete = v.Complete && views[source].Complete()
 	}
@@ -59,6 +62,9 @@ func (b *Belief) recount(ctx context.Context) error {
 			return err
 		}
 		t := b.rec.Trials[key]
+		if t.Bucket != "" && (b.index == nil || !digest(t.Bucket)) {
+			return ErrInvalid
+		}
 		if len(t.Sources) == 0 {
 			return ErrInvalid
 		}

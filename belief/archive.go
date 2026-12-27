@@ -56,7 +56,7 @@ func digest(id string) bool {
 
 // Open reconstructs counts from archived case verdicts and the pinned
 // snapshot. It validates the program revision without executing case checks.
-func Open(ctx context.Context, a evidence.Archive, id string, p Program) (*Belief, error) {
+func Open(ctx context.Context, a evidence.Archive, id string, p Operator) (*Belief, error) {
 	if a == nil || !digest(id) {
 		return nil, ErrInvalid
 	}
@@ -71,11 +71,11 @@ func Open(ctx context.Context, a evidence.Archive, id string, p Program) (*Belie
 	if err != nil {
 		return nil, err
 	}
-	check, err := compile(s, r.Hypothesis, p, r.Policy)
+	check, idx, err := compile(ctx, s, r.Hypothesis, p, r.Policy)
 	if err != nil {
 		return nil, err
 	}
-	b := &Belief{depth: depth, id: id, store: a, snapshot: s, rec: r, program: p, check: check}
+	b := &Belief{index: idx, depth: depth, id: id, store: a, snapshot: s, rec: r, program: p, check: check}
 	if err := b.recount(ctx); err != nil {
 		return nil, err
 	}

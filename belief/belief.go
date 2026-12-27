@@ -73,12 +73,15 @@ type Program struct {
 }
 type Check func(context.Context, *Case) (Verdict, error)
 
-// Case only permits aligned reads of the current key. All reads, even misses,
+// Case supports aligned payloads and one indexed probe. Reads, even misses,
 // become dependencies. The view must not escape the callback.
 type Case struct {
 	key     string
 	view    *dependency.View
 	missing bool
+	index   *lookup
+	bucket  string
+	invalid bool
 }
 
 func (c *Case) Key() string { return c.key }
@@ -93,6 +96,7 @@ func (c *Case) Payload(source string) ([]byte, bool) {
 type trial struct {
 	Verdict Verdict
 	Sources []string
+	Bucket  string `json:",omitempty"`
 }
 
 type record struct {
@@ -107,7 +111,8 @@ type record struct {
 type Belief struct {
 	store    evidence.Archive
 	snapshot *evidence.Snapshot
-	program  Program
+	program  Operator
+	index    *lookup
 	check    Check
 	rec      record
 	id       string
@@ -134,6 +139,7 @@ type Witness struct {
 	Validation    bool
 	Pins          []evidence.Ref
 	Missing       []string
+	Match         *Match
 }
 
 func (b *Belief) Explain(key string) (Witness, bool) {
@@ -148,6 +154,15 @@ func (b *Belief) Explain(key string) (Witness, bool) {
 			w.Pins = append(w.Pins, pin)
 		} else {
 			w.Missing = append(w.Missing, name)
+		}
+	}
+	if t.Bucket != "" {
+		idx := b.index
+		keys := idx.buckets[t.Bucket]
+		w.Match = &Match{idx.spec.Source, t.Bucket, idx.exhaustive(), len(keys)}
+		for _, k := range keys {
+			pin, _ := sources[idx.spec.Source].Lookup(k)
+			w.Pins = append(w.Pins, pin)
 		}
 	}
 	return w, true
@@ -174,33 +189,41 @@ func (b *Belief) Counterexamples(limit int) []Witness {
 }
 
 func valid(s string) bool { return s != "" && utf8.ValidString(s) }
-func compile(s *evidence.Snapshot, h Hypothesis, p Program, policy Policy) (Check, error) {
+func compile(ctx context.Context, s *evidence.Snapshot, h Hypothesis, op Operator, policy Policy) (Check, *lookup, error) {
+	if op == nil {
+		return nil, nil, ErrInvalid
+	}
+	p, spec, err := op.bind(h)
+	if err != nil {
+		return nil, nil, err
+	}
 	if s == nil || s.ID() == "" || !valid(h.Domain) || !valid(h.Operator) || !valid(h.Revision) || h.Operator != p.Operator || h.Revision != p.Revision || p.Compile == nil || policy.MinDiscovery < 1 || policy.MinValidation < 1 {
-		return nil, ErrInvalid
+		return nil, nil, ErrInvalid
 	}
 	if _, ok := s.Sources()[h.Domain]; !ok {
-		return nil, ErrInvalid
+		return nil, nil, ErrInvalid
 	}
 	check, err := p.Compile(slices.Clone(h.Parameters))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if check == nil {
-		return nil, ErrInvalid
+		return nil, nil, ErrInvalid
 	}
-	return check, nil
+	idx, err := buildIndex(ctx, s, spec)
+	return check, idx, err
 }
 
-func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hypothesis, p Program, policy Policy) (*Belief, error) {
+func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hypothesis, p Operator, policy Policy) (*Belief, error) {
 	if a == nil {
 		return nil, ErrInvalid
 	}
-	check, err := compile(s, h, p, policy)
+	check, idx, err := compile(ctx, s, h, p, policy)
 	if err != nil {
 		return nil, err
 	}
 	h.Parameters = slices.Clone(h.Parameters)
-	b := &Belief{used: map[string]int{}, store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
+	b := &Belief{index: idx, used: map[string]int{}, store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
 	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
 	if err != nil {
 		return nil, err
@@ -219,11 +242,15 @@ func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) erro
 	}
 	var t trial
 	reads, err := g.Observe(func(v *dependency.View) error {
-		c := Case{key: key, view: v}
+		c := Case{key: key, view: v, index: b.index}
 		verdict, err := b.check(ctx, &c)
 		if err != nil {
 			return err
 		}
+		if c.invalid {
+			return ErrInvalid
+		}
+		t.Bucket = c.bucket
 		switch verdict {
 		case Supports, Contradicts, Outside, Unknown:
 		default:
@@ -291,6 +318,10 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 			continue
 		}
 		dirty[pin.Key] = dirty[pin.Key] || change.Before.PayloadHash != change.After.PayloadHash
+	}
+	next.index, err = b.index.advance(ctx, s, d, b.rec.Trials, dirty)
+	if err != nil {
+		return nil, Impact{}, err
 	}
 	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
 	if err != nil {
