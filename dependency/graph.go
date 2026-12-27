@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 )
 
@@ -117,7 +116,7 @@ func (g *Graph) evaluate(ctx context.Context, i int) (node, error) {
 	if err := ctx.Err(); err != nil {
 		return node{}, err
 	}
-	v := View{g: g, index: i, reads: make(map[Read]bool)}
+	v := View{g: g, index: i}
 	out, err := g.rules[i].Eval(ctx, &v)
 	if err == nil {
 		err = v.err
@@ -129,7 +128,7 @@ func (g *Graph) evaluate(ctx context.Context, i int) (node, error) {
 	if err != nil {
 		return node{}, err
 	}
-	return node{values, slices.SortedFunc(maps.Keys(v.reads), compare)}, nil
+	return node{values, v.sortedReads()}, nil
 }
 
 func changed(a, b Fields) []string {
@@ -233,14 +232,15 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 	next := *g
 	next.facts = f
 	var q queue
-	pending := map[int]map[Read]bool{}
+	// Collect directly in the report's cause slices. A seed or changed
+	// output is emitted once, and each subscriber list contains unique IDs.
+	pending := map[int][]Read{}
 	emit := func(r Read) {
 		for _, i := range g.subscribers.readers(r) {
 			if pending[i] == nil {
-				pending[i] = map[Read]bool{}
 				heap.Push(&q, i)
 			}
-			pending[i][r] = true
+			pending[i] = append(pending[i], r)
 		}
 	}
 	if err := g.seeds(f, delta, emit); err != nil {
@@ -274,7 +274,9 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 			edits.record(i, old.Reads, n.Reads)
 		}
 		id := g.rules[i].ID
-		step := Step{Rule: id, Causes: slices.SortedFunc(maps.Keys(pending[i]), compare), Changed: changed(old.Values, n.Values)}
+		causes := pending[i]
+		slices.SortFunc(causes, compare)
+		step := Step{Rule: id, Causes: causes, Changed: changed(old.Values, n.Values)}
 		report.Steps = append(report.Steps, step)
 		report.Reused--
 		for _, k := range step.Changed {

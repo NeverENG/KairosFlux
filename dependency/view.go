@@ -4,7 +4,6 @@ package dependency
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"unicode/utf8"
 
@@ -89,8 +88,37 @@ func bind(in Input) (facts, error) {
 type View struct {
 	g     *Graph
 	index int
-	reads map[Read]bool
+	reads []Read
+	seen  map[Read]struct{}
 	err   error
+}
+
+// Keep small traces in the slice that will become the immutable node's
+// read set. Only wide rules need a separate index for repeated lookups.
+func (v *View) record(r Read) {
+	const linearLimit = 8
+	if v.seen == nil {
+		if slices.Contains(v.reads, r) {
+			return
+		}
+		if len(v.reads) < linearLimit {
+			v.reads = append(v.reads, r)
+			return
+		}
+		v.seen = make(map[Read]struct{}, linearLimit+1)
+		for _, prev := range v.reads {
+			v.seen[prev] = struct{}{}
+		}
+	} else if _, ok := v.seen[r]; ok {
+		return
+	}
+	v.seen[r] = struct{}{}
+	v.reads = append(v.reads, r)
+}
+
+func (v *View) sortedReads() []Read {
+	slices.SortFunc(v.reads, compare)
+	return v.reads
 }
 
 func (v *View) cut(kind, source, key string) evidence.SourceView {
@@ -98,7 +126,7 @@ func (v *View) cut(kind, source, key string) evidence.SourceView {
 	if !ok || ((kind == Content || kind == Version) && !valid(key)) {
 		v.err = fmt.Errorf("%w: source %q key %q", ErrInvalid, source, key)
 	}
-	v.reads[Read{kind, source, key}] = true
+	v.record(Read{kind, source, key})
 	return c
 }
 
@@ -137,7 +165,7 @@ func (v *View) Projected(id, name string) ([]byte, bool) {
 	if !valid(id) || !valid(name) {
 		v.err = ErrInvalid
 	}
-	v.reads[Read{Projected, id, name}] = true
+	v.record(Read{Projected, id, name})
 	return v.g.Projected(id, name)
 }
 
@@ -148,7 +176,7 @@ func (v *View) Get(id, name string) ([]byte, bool) {
 		v.err = fmt.Errorf("%w: unavailable predecessor %q", ErrInvalid, id)
 		return nil, false
 	}
-	v.reads[Read{Output, id, name}] = true
+	v.record(Read{Output, id, name})
 	return field(v.g.nodes.at(j).Values, name)
 }
 
@@ -158,12 +186,12 @@ func (g *Graph) Observe(fn func(*View) error) ([]Read, error) {
 	if g == nil || fn == nil {
 		return nil, ErrInvalid
 	}
-	v := &View{g: g, index: len(g.rules), reads: map[Read]bool{}}
+	v := &View{g: g, index: len(g.rules)}
 	if err := fn(v); err != nil {
 		return nil, err
 	}
 	if v.err != nil {
 		return nil, v.err
 	}
-	return slices.SortedFunc(maps.Keys(v.reads), compare), nil
+	return v.sortedReads(), nil
 }
