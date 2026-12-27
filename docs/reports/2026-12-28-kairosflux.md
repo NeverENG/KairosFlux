@@ -478,3 +478,11 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 包含建表的峰值 RSS 原始为 81.9–83.0 MB，当前 63.9–75.4 MB。这里仍需构建候选表，不能视为常数复杂度。复现用 `go test ./semantic -run '^$' -bench '^BenchmarkProfileHistory$' -benchtime=100x -benchmem`。旧版只复制基准函数及其所需导入。覆盖多锚点、目标缺失、撤回、上限拒绝、损坏指针和错误摘要。定向竞态两轮、全库回归和 vet 通过。本机日志为 `/tmp/kf-night-1227/history-{original,before,final}.log`。
 
 **千万行混合读写回归**。沿用 21:18 的 200 批负载，当前、上轮各重建两库。当前 896–902 次操作/s，上轮 897–928。当前确认后刷新 p50 为 15.22–15.26 ms，p99 为 21.12–21.19 ms。上轮分别为 15.12–15.19 和 18.08–21.17 ms。当前写确认 p50 为 6.71–6.72 ms，上轮 6.67–6.76 ms。四轮 15,200 次读与 800 次写全部通过，重开后核对 804 对源版本和快照及每轮最新选择。较短历史下没有稳定提速，尾延迟仍需跟踪。日志为 `mix-target{1,2}.log` 与 `mix-parent{1,2}.log`。
+
+### 21:58 · 防止已修订画像因底层读失败回退
+
+在 c0b4188 上将同一画像的 v1、v2 分别刷盘，临时移走最新表。普通读取静默返回旧内容，CurrentVersion 报 v1，冷启动的版本分配器接受以 v1 为前提的条件写，复用了 v2 序号。恢复文件后原 v2 被遮蔽。单表的打开、短读与长度解码错误此前都被当成未命中。
+
+引擎现在保留底层读取错误，只有可以确认未命中才继续查旧表。点读未命中块缓存时持有文件引用，若故障时元数据已切换，固定新视图重试一次以容忍合并回收。透明时态读取也透传 I/O 错误。验证了七种存储故障，包括无索引路径截空文件，范围外查询保持正常。服务层拒绝危险条件写，恢复后原 v2 内容仍可核对，下一次合法写入得到 v3。Agent 遇到此类错误应标记来源暂不可用，禁止依据旧证据重新发布画像。
+
+复现用 `go test -race ./storage ./service -run 'PointReadStops|TemporalStoreUnreadable|Truncated|Recency|Concurrent.*Compac|TermProbe' -count=3`，三轮、全库测试和 vet 均通过。日志见 `/tmp/kf-night-1227/point-before.log` 和 `point-final-{race,all,vet}.log`。本轮只验证正确性。单文件布尔兼容接口仍不能传递错误。启动前整表丢失、无校验和的等长内容损坏、范围扫描及合并错误传播仍需独立验证。
