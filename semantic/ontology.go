@@ -1,0 +1,162 @@
+package semantic
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+
+	"github.com/ChronoBrew/KairosFlux/belief"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+)
+
+// Ontology is an immutable, snapshot-scoped vocabulary. A source has one
+// active version per role. Retraction preserves the obligation to recheck it.
+type Ontology struct {
+	model   Model
+	base    *evidence.Snapshot
+	entries map[slot]observation
+}
+
+type slot struct {
+	Predicate
+	domain string
+}
+type observation struct {
+	cap      Capability
+	snapshot string
+	path     *alignment
+}
+
+// Term separates witnessed field paths from outstanding evidence requests.
+type Term struct {
+	Predicate
+	Paths   []Concept
+	Missing []Capability
+}
+
+func (m Model) Ontology(base *evidence.Snapshot) (Ontology, error) {
+	if base == nil || m.Decode == nil || !valid(m.Revision) {
+		return Ontology{}, belief.ErrInvalid
+	}
+	return Ontology{m, base, make(map[slot]observation)}, nil
+}
+
+func compareSlot(a, b slot) int {
+	return cmp.Or(compareFamily(a.Left, b.Left), compareFamily(a.Right, b.Right), cmp.Compare(a.Role, b.Role), cmp.Compare(a.domain, b.domain))
+}
+
+func (o Ontology) ordered() []slot { return slices.SortedFunc(maps.Keys(o.entries), compareSlot) }
+
+func copyConcept(c Concept) Concept {
+	if c.Collision != nil {
+		v := *c.Collision
+		c.Collision = &v
+	}
+	return c
+}
+
+func (o Ontology) Terms() []Term {
+	var out []Term
+	for _, k := range o.ordered() {
+		if len(out) == 0 || out[len(out)-1].Predicate != k.Predicate {
+			out = append(out, Term{Predicate: k.Predicate})
+		}
+		t := &out[len(out)-1]
+		e := o.entries[k]
+		if e.path == nil {
+			t.Missing = append(t.Missing, e.cap)
+		} else {
+			t.Paths = append(t.Paths, copyConcept(e.path.Concept))
+		}
+	}
+	return out
+}
+
+func (o Ontology) accepts(c Capability) bool {
+	if o.base == nil || !c.Valid() || o.model.Revision != c.Revision || o.base.Scope() != c.Scope {
+		return false
+	}
+	v := o.base.Sources()
+	return v[c.Left.Source].Complete() && v[c.Right.Source].Complete()
+}
+
+// Learn adds one verified role from a local study without a network call.
+func (o Ontology) Learn(ctx context.Context, p Predicate, s Study) (Ontology, error) {
+	c, err := s.Offer(ctx, p)
+	if err != nil {
+		return o, err
+	}
+	return o.observe(ctx, c, s)
+}
+
+func (o Ontology) observe(ctx context.Context, c Capability, s Study) (Ontology, error) {
+	if !o.accepts(c) || !c.Accepts(s) || !sameEndpoints(o.base, s.snapshot, c.Left, c.Right) {
+		return o, ErrCutMismatch
+	}
+	id, _, err := s.checkpoint()
+	if err != nil {
+		return o, err
+	}
+	if id != c.StudyID {
+		return o, ErrCutMismatch
+	}
+	path, err := s.alignment(ctx, c.Left, c.Right)
+	if err != nil {
+		return o, err
+	}
+	o.entries = maps.Clone(o.entries)
+	o.entries[slot{c.Predicate(), c.Domain}] = observation{c, s.snapshot.ID(), &path}
+	return o, nil
+}
+
+// Lookup checks both directions, including sources without a forward hit.
+// A missing or copied observation cannot turn a hypothesis into an answer.
+func (o Ontology) Lookup(p Predicate, key string) Identity {
+	id := Identity{State: Pending}
+	if o.base == nil {
+		return id
+	}
+	pin, ok := o.base.Sources()[p.Left.Source].Lookup(key)
+	if !ok {
+		return id
+	}
+	var rows []observation
+	var target evidence.Ref
+	for _, k := range o.ordered() {
+		if k.Predicate != p {
+			continue
+		}
+		e := o.entries[k]
+		rows = append(rows, e)
+		if e.path != nil && target.Key == "" {
+			target = e.path.byLeft[pin].Right
+		}
+	}
+	if target.Key == "" {
+		return id
+	}
+	hashes := map[string]bool{}
+	for _, e := range rows {
+		if e.path == nil {
+			continue
+		}
+		proof, ok := e.path.byLeft[pin]
+		if !ok {
+			proof, ok = e.path.byRight[target]
+		}
+		if !ok {
+			continue
+		}
+		id.Evidence = append(id.Evidence, Attestation{e.snapshot, copyConcept(e.path.Concept), proof})
+		hashes[proof.Bridge.PayloadHash] = true
+		if e.path.Collision != nil || proof.Left != pin || proof.Right != target {
+			id.State = Conflicting
+		}
+	}
+	if id.State != Conflicting && len(hashes) >= 2 && len(hashes) == len(rows) {
+		id.Role = p.Role
+		id.State = Corroborated
+	}
+	return id
+}
