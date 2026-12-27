@@ -6,6 +6,8 @@
 
 [General-purpose kernel proposal (Chinese)](docs/proposals/003-evidence-and-profiles.md) · Events, relations, evidence and reproducible profiles over a versioned LSM.
 
+[Evidence and snapshot revisions (Chinese)](docs/proposals/004-evidence-snapshots.md) · Cross-source cuts, offline replay, proof invalidation and summary reuse.
+
 **KairosFlux is the time-series and research-memory layer for the QuantScore researcher agent and the QuantBrew quantitative engine.** It durably stores market data, versioned research records, and backtest evidence so a researcher can inspect what was known at a past point in time, with attributable writes instead of memory living only in an agent chat. The default is a standalone Go database (WAL + LSM); distributed paths are optional.
 
 | System | Responsibility |

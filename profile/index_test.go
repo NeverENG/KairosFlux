@@ -138,3 +138,31 @@ func TestRefreshMatchesIndependentFullReplay(t *testing.T) {
 		x = next
 	}
 }
+
+func TestLocalizedRevision(t *testing.T) {
+	const n = 4096
+	g := Group{Subject: "g"}
+	a := testArchive{}
+	for i := range n {
+		b, _ := json.Marshal(Event{Group: g, At: 1, Order: uint64(i), Kind: "A"})
+		key := fmt.Sprint(i)
+		a[key] = Version{LogicalKey: key, Seq: 1, Payload: b}
+	}
+	x, err := Build(a.capture(t, true), flow, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := a["2048"]
+	v.Payload, _ = json.Marshal(Event{Group: g, At: 1, Order: 2048, Kind: "B"})
+	v.Seq++
+	a["2048"] = v
+	next, r, err := x.Refresh(a.capture(t, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := r.Groups[g]
+	t.Logf("decoded=%d reused=%d rebuilt=%d %s -> %s", r.Decoded, i.ReusedRows, i.RebuiltRows, x.Result(g).Value, next.Result(g).Value)
+	if r.Decoded != 1 || i.ReusedRows != 4032 || i.RebuiltRows != 64 || !i.ProofInvalidated || next.Result(g).Value != True || x.Result(g).Value != False {
+		t.Fatal(i)
+	}
+}
