@@ -34,13 +34,6 @@ func (o Ontology) Interpret(ctx context.Context, s Study, minNovel int) ([]Inter
 	if s.revision != o.model.Revision || o.base.Scope() != s.snapshot.Scope() {
 		return nil, ErrCutMismatch
 	}
-	independent := o
-	independent.entries = maps.Clone(o.entries)
-	for k := range independent.entries {
-		if k.domain == s.discovery.Domain {
-			delete(independent.entries, k)
-		}
-	}
 	var out []Interpretation
 	views := s.snapshot.Sources()
 	for _, term := range o.Terms() {
@@ -58,6 +51,7 @@ func (o Ontology) Interpret(ctx context.Context, s Study, minNovel int) ([]Inter
 		if err != nil {
 			return nil, err
 		}
+		rows := o.observations(term.Predicate, s.discovery.Domain)
 		for _, path := range paths {
 			result := Interpretation{Predicate: term.Predicate, Path: path.Concept, State: Pending}
 			if path.Collision != nil {
@@ -71,7 +65,7 @@ func (o Ontology) Interpret(ctx context.Context, s Study, minNovel int) ([]Inter
 					return nil, err
 				}
 				row := path.byLeft[pin]
-				known := independent.Lookup(term.Predicate, pin.Key)
+				known := reconcile(term.Predicate, pin, rows)
 				if known.State != Corroborated || slices.ContainsFunc(known.Evidence, func(e Attestation) bool { return e.Binding.Bridge.PayloadHash == row.Bridge.PayloadHash }) {
 					result.Unknown++
 					continue

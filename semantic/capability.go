@@ -30,8 +30,14 @@ type Provider struct {
 
 func (c Capability) Valid() bool {
 	q := c.Inquiry
+	if len(c.StudyID) != 64 {
+		return false
+	}
 	_, err := hex.DecodeString(c.StudyID)
-	return len(c.StudyID) == 64 && err == nil && valid(c.Role) && valid(q.Domain) && valid(q.Position) && valid(q.Revision) && valid(q.Scope.Name) && q.Scope.From < q.Scope.Until && valid(q.Left.Source) && valid(q.Right.Source) && valid(q.Left.Template) && valid(q.Right.Template) && q.Left.Source != q.Right.Source && q.Domain != q.Left.Source && q.Domain != q.Right.Source
+	return err == nil && valid(c.Role) && valid(q.Domain) && valid(q.Position) && valid(q.Revision) &&
+		valid(q.Scope.Name) && q.Scope.From < q.Scope.Until &&
+		valid(q.Left.Source) && valid(q.Left.Template) && valid(q.Right.Source) && valid(q.Right.Template) &&
+		q.Left.Source != q.Right.Source && q.Domain != q.Left.Source && q.Domain != q.Right.Source
 }
 
 // Offer derives routing metadata from a verified study. The business label

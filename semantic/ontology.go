@@ -121,14 +121,25 @@ func (o Ontology) Lookup(p Predicate, key string) Identity {
 	if !ok {
 		return id
 	}
+	return reconcile(p, pin, o.observations(p, ""))
+}
+
+// Compile a role's source list once per comparison, not once per entity.
+func (o Ontology) observations(p Predicate, exclude string) []observation {
 	var rows []observation
-	var target evidence.Ref
-	for _, k := range o.ordered() {
-		if k.Predicate != p {
-			continue
+	for k, e := range o.entries {
+		if k.Predicate == p && k.domain != exclude {
+			rows = append(rows, e)
 		}
-		e := o.entries[k]
-		rows = append(rows, e)
+	}
+	slices.SortFunc(rows, func(a, b observation) int { return cmp.Compare(a.cap.Domain, b.cap.Domain) })
+	return rows
+}
+
+func reconcile(p Predicate, pin evidence.Ref, rows []observation) Identity {
+	id := Identity{State: Pending}
+	var target evidence.Ref
+	for _, e := range rows {
 		if e.path != nil && target.Key == "" {
 			target = e.path.byLeft[pin].Right
 		}
