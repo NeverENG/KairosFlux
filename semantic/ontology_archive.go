@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 
 	"github.com/ChronoBrew/KairosFlux/belief"
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -85,7 +86,7 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 		}
 		study, err := m.Open(ctx, archives[e.Domain], e.StudyID)
 		if err != nil {
-			return Ontology{}, err
+			return Ontology{}, fmt.Errorf("semantic: open %q study for role %q: %w", e.Domain, e.Role, err)
 		}
 		o, err = o.observe(ctx, e.Capability, study)
 		if err != nil {

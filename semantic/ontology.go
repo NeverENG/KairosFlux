@@ -172,6 +172,15 @@ func reconcile(p Predicate, pin evidence.Ref, rows []observation) Identity {
 	return id
 }
 
+// SnapshotID identifies the endpoint cut. The ontology checkpoint also
+// binds role-specific studies, which can change independently of this cut.
+func (o Ontology) SnapshotID() string {
+	if o.base == nil {
+		return ""
+	}
+	return o.base.ID()
+}
+
 // Scope identifies the endpoint selection contract and business window.
 func (o Ontology) Scope() evidence.Scope {
 	if o.base == nil {
@@ -191,8 +200,13 @@ func (o Ontology) ChangedRoles(previous Ontology) map[Predicate]bool {
 		}
 		changed[p] = true
 	}
+	// Reopening the same verified study rebuilds the path at another
+	// address. Its capability binds the study ID and model revision.
+	// An outstanding request for that study has no verified path yet.
+	baseChanged := o.SnapshotID() != previous.SnapshotID()
 	for k, e := range o.entries {
-		if o.base != previous.base || previous.entries[k] != e {
+		old, ok := previous.entries[k]
+		if baseChanged || !ok || e.cap != old.cap || e.snapshot != old.snapshot || (e.path == nil) != (old.path == nil) {
 			mark(k.Predicate)
 		}
 	}

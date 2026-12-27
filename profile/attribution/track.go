@@ -55,26 +55,38 @@ type Report struct {
 }
 
 func Track(ctx context.Context, x *profile.Index, o semantic.Ontology, queries map[string]Query, rules ...dependency.Rule) (*Tracker, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(queries) == 0 || x.Scope().Name == "" {
-		return nil, profile.ErrInvalidInput
-	}
-	t := &Tracker{index: x, ontology: o, queries: maps.Clone(queries), ruleCount: len(rules)}
-	if x.Scope() != o.Scope() {
-		return nil, semantic.ErrCutMismatch
-	}
-	values, err := t.project(ctx, nil, &Report{})
+	t, in, err := prepare(ctx, x, o, queries, len(rules))
 	if err != nil {
 		return nil, err
 	}
-	in := dependency.Input{Snapshot: x.Snapshot(), Projections: []dependency.Projection{{SnapshotID: x.SnapshotID(), Values: values}}}
 	t.graph, err = dependency.Build(ctx, in, rules...)
 	if err != nil {
 		return nil, err
 	}
 	return t, nil
+}
+
+// Ontology returns the pinned identity view, for event-only updates
+// or a new investigation starting at exactly the restored studies.
+func (t *Tracker) Ontology() semantic.Ontology { return t.ontology }
+
+func prepare(ctx context.Context, x *profile.Index, o semantic.Ontology, queries map[string]Query, ruleCount int) (*Tracker, dependency.Input, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, dependency.Input{}, err
+	}
+	if len(queries) == 0 || x.Scope().Name == "" {
+		return nil, dependency.Input{}, profile.ErrInvalidInput
+	}
+	t := &Tracker{index: x, ontology: o, queries: maps.Clone(queries), ruleCount: ruleCount}
+	if x.Scope() != o.Scope() {
+		return nil, dependency.Input{}, semantic.ErrCutMismatch
+	}
+	values, err := t.project(ctx, nil, &Report{})
+	if err != nil {
+		return nil, dependency.Input{}, err
+	}
+	in := dependency.Input{Snapshot: x.Snapshot(), Projections: []dependency.Projection{{SnapshotID: x.SnapshotID(), Values: values}}}
+	return t, in, nil
 }
 
 // Refresh accepts a new ontology and optionally a new event cut. A nil
