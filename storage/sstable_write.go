@@ -328,11 +328,12 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	}
 	defer derived.abort()
 	terms := ss.newTerms(fullPath)
+	reuse := termMerge{w: terms}
 	defer terms.abort()
 	for mi.Next() {
 		k, v := mi.Key(), mi.Value()
 		derived.observe(k, v)
-		terms.observe(k, v, nil)
+		reuse.observe(files, mi.source, mi.row, k, v)
 		if err := enc.row(k, v); err != nil {
 			slog.Error("failed to write merged entry", "error", err)
 			return nil
@@ -342,6 +343,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		slog.Error("merge iteration failed", "error", err)
 		return nil
 	}
+	reuse.drain()
 	count := enc.count
 	if count == 0 {
 		slog.Warn("no entries to merge")

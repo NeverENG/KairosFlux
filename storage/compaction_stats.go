@@ -47,6 +47,8 @@ func parseCreateTsFromName(name string) int64 {
 // 写放大 = (flush + compaction) / flush，即一条数据平均被 compaction 重写多少遍。
 // 零成本原子计数，供 benchmark 量化，也可后续接入 metrics。
 var (
+	compactionTermReads    atomic.Int64
+	compactionTermReuse    atomic.Int64
 	flushSidecarBytes      atomic.Int64
 	compactionSidecarBytes atomic.Int64
 	flushTablesWritten     atomic.Int64 // 成功发布的 L0 表数，区分小表碎片与字节放大
@@ -56,6 +58,9 @@ var (
 
 // CompactionStats 是某一刻的写放大统计。
 type CompactionStats struct {
+	TermReadBytes  int64 // bytes read from optional term sidecars during merge
+	TermReusedRows int64 // winning physical rows copied without reprojection
+
 	FlushBytes      int64 // flush（memtable → L0 SSTable）写出的字节
 	CompactionBytes int64 // compaction 写出的字节
 }
@@ -63,6 +68,8 @@ type CompactionStats struct {
 // ReadCompactionStats 读取当前写放大计数快照。
 func ReadCompactionStats() CompactionStats {
 	return CompactionStats{
+		TermReadBytes:   compactionTermReads.Load(),
+		TermReusedRows:  compactionTermReuse.Load(),
 		FlushBytes:      flushBytesWritten.Load(),
 		CompactionBytes: compactionBytesWritten.Load(),
 	}
@@ -70,6 +77,8 @@ func ReadCompactionStats() CompactionStats {
 
 // ResetCompactionStats 清零计数（供 benchmark 隔离测量）。
 func ResetCompactionStats() {
+	compactionTermReads.Store(0)
+	compactionTermReuse.Store(0)
 	flushTablesWritten.Store(0)
 	flushSidecarBytes.Store(0)
 	compactionSidecarBytes.Store(0)

@@ -79,6 +79,8 @@ func stripeBytesFor(blocks int) int64 { return 128 * (8*int64(blocks) + 4) }
 // number of blocks. Each column has its own checksum bound to file, projection
 // and offset, so probes never have to read unrelated columns to trust a miss.
 type termWriter struct {
+	seals          stripeSeals
+	skipSeals      bool
 	inline         bool
 	inlineOffset   int64
 	publishedBytes int64 // separate file only, inline bytes are already counted in the main table
@@ -106,7 +108,11 @@ func (ss *SSTable) l0Terms(path string, rows int, pressure bool) *termWriter {
 	if pressure && rows <= stripeBlocks*SSTableBlockSize && ss.projection.enabled() {
 		return &termWriter{p: ss.projection, inline: true, seed: termSeed(path, ss.projection.Revision)}
 	}
-	return ss.newTerms(path)
+	w := ss.newTerms(path)
+	if w != nil && rows < stripeRows {
+		w.skipSeals = true
+	}
+	return w
 }
 
 func (ss *SSTable) newTerms(path string) *termWriter {
@@ -132,10 +138,17 @@ func (w *termWriter) observe(k, v []byte, prepared map[string]signature) {
 	if w == nil || (!w.inline && w.f == nil) {
 		return
 	}
+	if !w.inline && !w.skipSeals {
+		w.seals.row(k, v)
+	}
 	sig, ok := prepared[string(k)]
 	if !ok {
 		sig = w.p.project(k, v)
 	}
+	w.add(sig)
+}
+
+func (w *termWriter) add(sig signature) {
 	sig.columns(func(i int) { w.lanes[i][w.rows/SSTableBlockSize] |= 1 << (w.rows % SSTableBlockSize) })
 	w.rows++
 	if !w.inline && w.rows == stripeBlocks*SSTableBlockSize {
@@ -172,14 +185,22 @@ func (w *termWriter) flush() {
 	if w.rows == 0 {
 		return
 	}
-	buf := w.stripe()
+	w.writeStripe(w.stripe(), w.rows == stripeRows)
+	w.rows = 0
+	clear(w.lanes[:])
+}
+
+func (w *termWriter) writeStripe(buf []byte, full bool) {
+	if full && w.seals.h != nil {
+		sum := w.seals.sum(w.p.Revision, buf)
+		w.seals.sums = append(w.seals.sums, sum[:]...)
+		w.seals.h.Reset()
+	}
 	if _, err := w.f.Write(buf); err != nil {
 		w.abort()
 		return
 	}
 	w.offset += int64(len(buf))
-	w.rows = 0
-	clear(w.lanes[:])
 }
 
 // syncTable overlaps independent data and index barriers. The index is
@@ -190,6 +211,7 @@ func syncTable(file *pendingTable, w *termWriter) error {
 		return file.Sync()
 	}
 	w.flush()
+	w.finishSeals()
 	if w.f == nil {
 		return file.Sync()
 	}

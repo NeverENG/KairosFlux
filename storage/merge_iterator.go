@@ -18,11 +18,12 @@ type entryIterator interface {
 
 // mergeSource 一个参与归并的源迭代器及其 srcIdx（约定：越大越新）。
 type mergeSource struct {
-	it     entryIterator
-	srcIdx int
-	key    []byte
-	value  []byte
-	prev   []byte // 上一条 key，用于校验源严格升序
+	it      entryIterator
+	srcIdx  int
+	ordinal int // Rows pulled from this source, including discarded duplicates.
+	key     []byte
+	value   []byte
+	prev    []byte // 上一条 key，用于校验源严格升序
 }
 
 // mergeHeap 最小堆：先按 key 升序；key 相同则 srcIdx 大者（更新）先弹出，
@@ -55,11 +56,12 @@ func (h *mergeHeap) Pop() any {
 // Less 比较产生数据竞争（container/heap 不保证比较的原子性）。merge 仅用于后台
 // compaction 单 goroutine 路径，故不内置锁。
 type mergeIterator struct {
-	h       mergeHeap
-	sources []entryIterator // 持有以便 Close
-	curKey  []byte
-	curVal  []byte
-	err     error
+	h           mergeHeap
+	sources     []entryIterator // 持有以便 Close
+	source, row int             // Winner coordinates for compaction (from the start, without seeks).
+	curKey      []byte
+	curVal      []byte
+	err         error
 }
 
 func newMergeIterator(iters []entryIterator) (*mergeIterator, error) {
@@ -87,6 +89,7 @@ func (m *mergeIterator) pull(s *mergeSource) error {
 		if s.prev != nil && bytes.Compare(k, s.prev) <= 0 {
 			return fmt.Errorf("merge: source %d not sorted ascending (%q after %q)", s.srcIdx, k, s.prev)
 		}
+		s.ordinal++
 		s.prev = k
 		s.key = k
 		s.value = s.it.Value()
@@ -141,6 +144,7 @@ func (m *mergeIterator) Next() bool {
 		return false
 	}
 	top := heap.Pop(&m.h).(*mergeSource)
+	m.source, m.row = top.srcIdx, top.ordinal-1
 	m.curKey = top.key
 	m.curVal = top.value
 	dupKey := top.key
