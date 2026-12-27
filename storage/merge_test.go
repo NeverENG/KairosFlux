@@ -23,9 +23,9 @@ func TestSSTableIteratorStopsAtDataEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path := ss.Metas()[0].Filepath
+	meta := ss.Metas()[0]
 
-	it, err := newSSTableIterator(ss, path)
+	it, err := newSSTableIterator(ss, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestSSTableTombstoneRoundTrip(t *testing.T) {
 		}
 	}
 
-	it, err := newSSTableIterator(ss, path)
+	it, err := newSSTableIterator(ss, ss.Metas()[0])
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -322,7 +322,11 @@ func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
 	}
 	it := &sstableIterator{r: p.buffer}
 	if t.index == nil || len(t.index.entries) == 0 {
-		it.dataEnd = sstableDataEnd(t.file)
+		end, err := sstableDataEnd(t.file, t.meta)
+		if err != nil {
+			return err
+		}
+		it.dataEnd, it.meta = end, t.meta
 		it.r.Reset(&readAtReader{f: t.file})
 		p.stats.FallbackBlocks++
 		for it.Next() {

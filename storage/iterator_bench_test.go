@@ -26,12 +26,12 @@ func TestIteratorScanThroughput(t *testing.T) {
 	if err := ss.WriteToSSTable(entries); err != nil {
 		t.Fatalf("WriteToSSTable: %v", err)
 	}
-	path := ss.Metas()[0].Filepath
+	meta := ss.Metas()[0]
 
 	// 全量迭代三次取最好成绩，减少页缓存冷热的影响。
 	best := time.Duration(1 << 62)
 	for round := 0; round < 3; round++ {
-		it, err := newSSTableIterator(ss, path)
+		it, err := newSSTableIterator(ss, meta)
 		if err != nil {
 			t.Fatalf("newSSTableIterator: %v", err)
 		}

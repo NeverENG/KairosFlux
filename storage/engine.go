@@ -173,7 +173,7 @@ func (m *Engine) ScanRange(start, end []byte, fn func(key, value []byte) bool) {
 		if len(end) > 0 && len(meta.MinKey) > 0 && bytes.Compare(meta.MinKey, end) > 0 {
 			continue // 整份都在上界之后
 		}
-		it, err := newSSTableIteratorFrom(m.sst, meta.Filepath, start)
+		it, err := newSSTableIteratorFrom(m.sst, meta, start)
 		if err != nil {
 			slog.Warn("scan: skip unreadable sstable", "file", meta.Filepath, "error", err)
 			continue

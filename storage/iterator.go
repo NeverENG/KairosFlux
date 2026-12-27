@@ -35,7 +35,8 @@ type sstableIterator struct {
 	pos int64
 	// exhausted 表示已确定该文件不含目标范围内的条目，Next 直接返回 false。
 	exhausted bool
-	dataEnd   int64 // 数据区结束偏移；<=0 表示读到 EOF（兼容无 Footer 的老文件）
+	dataEnd   int64 // 不含索引的数据区末端，老表使用文件大小
+	meta      *SSTableMeta
 	key       []byte
 	value     []byte
 	err       error
@@ -67,15 +68,15 @@ func (r *readAtReader) Read(p []byte) (int, error) {
 // 按游标分页扫描时，二分块索引可避免每次都从文件头顺序跳到游标处。
 //
 // 无块索引（老格式或尾部残缺）时退回从头读，由调用方的范围裁剪保证正确性。
-func newSSTableIteratorFrom(ss *SSTable, path string, start []byte) (*sstableIterator, error) {
-	it, err := newSSTableIterator(ss, path)
+func newSSTableIteratorFrom(ss *SSTable, meta *SSTableMeta, start []byte) (*sstableIterator, error) {
+	it, err := newSSTableIterator(ss, meta)
 	if err != nil {
 		return nil, err
 	}
 	if len(start) == 0 {
 		return it, nil
 	}
-	bi := ss.getBlockIndex(path)
+	bi := ss.getBlockIndex(meta.Filepath)
 	if bi == nil || len(bi.entries) == 0 {
 		return it, nil
 	}
@@ -102,14 +103,17 @@ func newSSTableIteratorFrom(ss *SSTable, path string, start []byte) (*sstableIte
 }
 
 // newSSTableIterator 取得共享句柄引用并定位到数据区起点。
-func newSSTableIterator(ss *SSTable, path string) (*sstableIterator, error) {
+func newSSTableIterator(ss *SSTable, meta *SSTableMeta) (*sstableIterator, error) {
+	path := meta.Filepath
 	f, err := ss.openRef(path)
 	if err != nil {
 		return nil, err
 	}
-	// 每个归并源独占一个缓冲区。小表只预留数据区大小，旧格式
-	// 无可靠边界时仍使用默认上限。
-	dataEnd := sstableDataEnd(f)
+	dataEnd, err := sstableDataEnd(f, meta)
+	if err != nil {
+		ss.closeRef(path)
+		return nil, err
+	}
 	size := iterReadBufSize
 	if dataEnd > 0 && dataEnd < int64(size) {
 		size = int(dataEnd)
@@ -122,31 +126,39 @@ func newSSTableIterator(ss *SSTable, path string) (*sstableIterator, error) {
 		rr:      rr,
 		r:       bufio.NewReaderSize(rr, size),
 		dataEnd: dataEnd,
+		meta:    meta,
 	}, nil
 }
 
-// sstableDataEnd 读 Footer 返回数据区结束偏移；老格式或异常返回 -1（读到 EOF）。
-//
-// 用 Stat + ReadAt 实现（都不依赖文件内偏移）：传入的句柄可能是被并发共享的常驻
-// 句柄（#52 后扫描迭代器一律复用 fdCache），Seek 会与其它读者的位置纠缠。
-func sstableDataEnd(f *os.File) int64 {
+// sstableDataEnd 在分配行缓冲前确定边界。已发布的表即使恰好截在
+// 记录之间，文件长度也必须与该视图一致。无尾部的老表使用实际文件大小。
+func sstableDataEnd(f *os.File, meta *SSTableMeta) (int64, error) {
 	info, err := f.Stat()
-	if err != nil || info.Size() < indexFooterSize {
-		return -1
+	if err != nil {
+		return 0, err
 	}
-	var footer [indexFooterSize]byte
-	n, err := f.ReadAt(footer[:], info.Size()-indexFooterSize)
-	if err != nil || n != len(footer) {
-		return -1
+	size := info.Size()
+	if meta.Size > 0 && size != meta.Size {
+		return 0, io.ErrUnexpectedEOF
 	}
-	// Footer 布局：BlockCount(4B) + IndexOffset(8B) + Magic(4B)，BigEndian。
-	blockCount := binary.BigEndian.Uint32(footer[0:4])
-	indexOffset := int64(binary.BigEndian.Uint64(footer[4:12]))
-	magic := binary.BigEndian.Uint32(footer[12:16])
-	if magic == indexFooterMagic && blockCount > 0 && indexOffset > 0 {
-		return indexOffset
+	if size >= indexFooterSize {
+		var footer [indexFooterSize]byte
+		if _, err := f.ReadAt(footer[:], size-indexFooterSize); err != nil {
+			return 0, err
+		}
+		if binary.BigEndian.Uint32(footer[12:]) == indexFooterMagic {
+			blocks := binary.BigEndian.Uint32(footer[:4])
+			end := int64(binary.BigEndian.Uint64(footer[4:12]))
+			if blocks == 0 || end <= 0 || end > size-indexFooterSize-int64(blocks)*12 {
+				return 0, io.ErrUnexpectedEOF
+			}
+			return end, nil
+		}
 	}
-	return -1
+	if meta.MaxKeyKnown {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return size, nil
 }
 
 // Next 前进到下一条；返回 false 表示已耗尽或出错（用 Err 区分）。
@@ -154,17 +166,27 @@ func (it *sstableIterator) Next() bool {
 	if it.err != nil || it.exhausted {
 		return false
 	}
-	if it.dataEnd > 0 && it.pos >= it.dataEnd {
+	if it.pos == it.dataEnd {
+		if it.meta != nil && it.meta.MaxKeyKnown && !bytes.Equal(it.key, it.meta.MaxKey) {
+			it.err = io.ErrUnexpectedEOF
+		}
+		return false
+	}
+	remaining := it.dataEnd - it.pos
+	if remaining < 8 {
+		it.err = io.ErrUnexpectedEOF
 		return false
 	}
 
 	if _, err := io.ReadFull(it.r, it.hdr[:]); err != nil {
-		if err != io.EOF && err != io.ErrUnexpectedEOF {
-			it.err = err
-		}
+		it.err = err
 		return false
 	}
 	keyLen := binary.BigEndian.Uint32(it.hdr[:])
+	if int64(keyLen) > remaining-8 {
+		it.err = io.ErrUnexpectedEOF
+		return false
+	}
 	key := make([]byte, keyLen)
 	if _, err := io.ReadFull(it.r, key); err != nil {
 		it.err = err
@@ -181,6 +203,10 @@ func (it *sstableIterator) Next() bool {
 		it.key = key
 		it.value = nil
 		return true
+	}
+	if int64(valLen) > remaining-8-int64(keyLen) {
+		it.err = io.ErrUnexpectedEOF
+		return false
 	}
 	val := make([]byte, valLen)
 	if _, err := io.ReadFull(it.r, val); err != nil {

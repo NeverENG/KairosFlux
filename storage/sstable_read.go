@@ -2,6 +2,7 @@
 package storage
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"io"
@@ -90,59 +91,17 @@ func (ss *SSTable) ReadAllFromSSTable(filepath string) ([]*LogEntry, error) {
 	}
 	defer file.Close()
 
-	// 有 footer 时数据区的终点是已知的；没有 footer（老格式，或尾部残缺）则读到 EOF。
-	//
-	// 无论探测结果如何都必须把偏移移回开头：readDataEndOffset 为读 footer 已经 seek 到了
-	// 文件末尾附近。此前这一步写在 dataEnd > 0 的条件里，于是无 footer 的文件从末尾开始
-	// 解析，恒返回 0 条记录——老格式的全量读回退路径实际从未生效。
-	dataEnd := ss.readDataEndOffset(file)
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	end, err := sstableDataEnd(file, &SSTableMeta{})
+	if err != nil {
 		return nil, err
 	}
-
 	// 兼容旧的全量读取行为，返回可解码的前缀。权威点查另走 readPoint。
+	it := sstableIterator{r: bufio.NewReader(file), dataEnd: end}
 	entries := make([]*LogEntry, 0)
-	for {
-		if dataEnd > 0 {
-			pos, err := file.Seek(0, io.SeekCurrent)
-			if err != nil {
-				return nil, err
-			}
-			if pos >= dataEnd {
-				break
-			}
-		}
-
-		var keyLen uint32
-		if err := binary.Read(file, binary.BigEndian, &keyLen); err != nil {
-			break
-		}
-		keyBytes := make([]byte, keyLen)
-		if _, err := io.ReadFull(file, keyBytes); err != nil {
-			break
-		}
-
-		var valueLen uint32
-		if err := binary.Read(file, binary.BigEndian, &valueLen); err != nil {
-			break
-		}
-		var valueBytes []byte // 墓碑(哨兵长度)还原为 nil，无 value 字节
-		if valueLen != tombstoneValLen {
-			valueBytes = make([]byte, valueLen)
-			if _, err := io.ReadFull(file, valueBytes); err != nil {
-				break
-			}
-		}
-
-		entries = append(entries, &LogEntry{Key: keyBytes, Value: valueBytes})
+	for it.Next() {
+		entries = append(entries, &LogEntry{Key: it.Key(), Value: it.Value()})
 	}
-
 	return entries, nil
-}
-
-// readDataEndOffset 读 Footer 返回数据结束偏移，老格式返回 -1
-func (ss *SSTable) readDataEndOffset(f *os.File) int64 {
-	return sstableDataEnd(f)
 }
 
 // ReadFromSSTable 保留单文件兼容接口，false 也可能表示读取失败。

@@ -13,6 +13,56 @@ import (
 	"time"
 )
 
+// 重启仅加载 .sst。刷盘和归并都在同目录写临时文件，完整落盘后
+// 才发布，避免失败时残留的部分行被下一次启动当成新版本。
+type pendingTable struct {
+	*os.File
+	path      string
+	published bool
+}
+
+func createPending(path string) (*pendingTable, error) {
+	f, err := os.OpenFile(path+".pending", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	return &pendingTable{File: f, path: path}, nil
+}
+
+func (f *pendingTable) abort() {
+	if !f.published {
+		f.Close()
+		os.Remove(f.Name())
+	}
+}
+
+func (ss *SSTable) publishTable(file *pendingTable, indexStart int64, blocks []blockMeta, pb *PartitionedBloom) (int64, error) {
+	if err := file.Sync(); err != nil {
+		return 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if err := file.Close(); err != nil {
+		return 0, err
+	}
+	path := file.path
+	if err := os.Rename(file.Name(), path); err != nil {
+		return 0, err
+	}
+	file.published = true
+	cache := make([]BlockIndexEntry, len(blocks))
+	for i, b := range blocks {
+		cache[i] = BlockIndexEntry{LastKey: b.lastKey, BlockOffset: b.blockOffset}
+	}
+	ss.idxMu.Lock()
+	ss.indexCache[path] = &blockIndex{entries: cache, dataEnd: indexStart}
+	ss.idxMu.Unlock()
+	ss.cacheBloom(path, pb)
+	return info.Size(), nil
+}
+
 func (ss *SSTable) WriteToSSTable(entries []LogEntry) error {
 	return ss.writeTable(entries, nil)
 }
@@ -30,11 +80,11 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	}
 	fullPath := filepath.Join(dir, filename)
 
-	file, err := os.Create(fullPath)
+	file, err := createPending(fullPath)
 	if err != nil {
 		return fmt.Errorf("create SSTable file failed: %v", err)
 	}
-	defer file.Close()
+	defer file.abort()
 
 	terms := ss.newTerms(fullPath)
 	defer terms.abort()
@@ -82,35 +132,21 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 		return fmt.Errorf("write SSTable tail failed: %w", err)
 	}
 
-	// 缓存块索引
-	cache := make([]BlockIndexEntry, len(blockIdx))
-	for i, b := range blockIdx {
-		cache[i] = BlockIndexEntry{LastKey: b.lastKey, BlockOffset: b.blockOffset}
-	}
-	ss.idxMu.Lock()
-	ss.indexCache[fullPath] = &blockIndex{entries: cache, dataEnd: indexStart}
-	ss.idxMu.Unlock()
-
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("sync SSTable file failed: %v", err)
-	}
-	ss.cacheBloom(fullPath, pb) // 落盘后再缓存
-
-	info, err := file.Stat()
+	size, err := ss.publishTable(file, indexStart, blockIdx, pb)
 	if err != nil {
-		return fmt.Errorf("stat SSTable file failed: %v", err)
+		return fmt.Errorf("publish SSTable: %w", err)
 	}
 	meta := &SSTableMeta{
 		Level:       0,
 		Filepath:    fullPath,
 		MinKey:      entries[0].Key,
 		MaxKey:      entries[len(entries)-1].Key,
-		Size:        info.Size(),
+		Size:        size,
 		MaxKeyKnown: true,
 	}
 	terms.publish()
 	ss.AddMeta(meta)
-	flushBytesWritten.Add(info.Size())
+	flushBytesWritten.Add(size)
 	return nil
 }
 
@@ -191,7 +227,7 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	// 为每个源文件打开流式迭代器（srcIdx = 在 files 中的序号，越大越新）
 	iters := make([]entryIterator, 0, len(files))
 	for _, meta := range files {
-		it, err := newSSTableIterator(ss, meta.Filepath)
+		it, err := newSSTableIterator(ss, meta)
 		if err != nil {
 			slog.Error("failed to open SSTable iterator for merge", "file", meta.Filepath, "error", err)
 			for _, opened := range iters {
@@ -219,12 +255,12 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 	dir := ss.dir
 	fullPath := filepath.Join(dir, filename)
 
-	file, err := os.Create(fullPath)
+	file, err := createPending(fullPath)
 	if err != nil {
 		slog.Error("failed to create merged SSTable", "error", err)
 		return nil
 	}
-	defer file.Close()
+	defer file.abort()
 
 	// K 路归并流式写出：value 直接落盘，仅累积块索引(每块一条)与 key(供布隆)，
 	// 不再把全部源条目读入内存。
@@ -304,23 +340,9 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		return nil
 	}
 
-	cache := make([]BlockIndexEntry, len(blockIdx))
-	for i, b := range blockIdx {
-		cache[i] = BlockIndexEntry{LastKey: b.lastKey, BlockOffset: b.blockOffset}
-	}
-	ss.idxMu.Lock()
-	ss.indexCache[fullPath] = &blockIndex{entries: cache, dataEnd: indexStart}
-	ss.idxMu.Unlock()
-
-	if err := file.Sync(); err != nil {
-		slog.Error("failed to sync merged SSTable", "error", err)
-		return nil
-	}
-	ss.cacheBloom(fullPath, pb) // 落盘后再缓存
-
-	info, err := file.Stat()
+	size, err := ss.publishTable(file, indexStart, blockIdx, pb)
 	if err != nil {
-		slog.Error("failed to stat merged SSTable", "error", err)
+		slog.Error("failed to publish merged SSTable", "error", err)
 		return nil
 	}
 
@@ -329,14 +351,14 @@ func (ss *SSTable) buildMerged(files []*SSTableMeta, targetLevel int) *SSTableMe
 		Filepath:    fullPath,
 		MinKey:      minKey,
 		MaxKey:      maxKey,
-		Size:        info.Size(),
+		Size:        size,
 		MaxKeyKnown: true,
 	}
 
 	derived.publish()
 	terms.publish()
-	compactionBytesWritten.Add(info.Size())
-	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", info.Size())
+	compactionBytesWritten.Add(size)
+	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", size)
 
 	return newMeta
 }
