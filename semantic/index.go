@@ -143,6 +143,8 @@ func (i Index) Select(ctx context.Context, db IndexedReader, position string, f 
 	return i.bind(ctx, db, position, rows, stats)
 }
 
+var ErrRowLimit = storage.ErrRowLimit
+
 // Watch is a pull-based selection. Read again after writes and pass the
 // returned Source to Snapshot.Advance to preserve old evidence.
 type Watch struct {
@@ -168,10 +170,15 @@ func (i Index) Watch(db TrackingReader, f Filter) (*Watch, error) {
 }
 
 func (w *Watch) Read(ctx context.Context, position string) (evidence.Source, storage.ProbeStats, error) {
+	return w.ReadLimit(ctx, position, 0)
+}
+
+// ReadLimit returns a whole selection or ErrRowLimit. Zero means unlimited.
+func (w *Watch) ReadLimit(ctx context.Context, position string, maxRows int) (evidence.Source, storage.ProbeStats, error) {
 	if w == nil || w.cursor == nil || !valid(position) {
 		return evidence.Source{}, storage.ProbeStats{}, belief.ErrInvalid
 	}
-	rows, stats, err := w.cursor.Read(ctx)
+	rows, stats, err := w.cursor.ReadLimit(ctx, maxRows)
 	if err != nil {
 		return evidence.Source{}, stats, err
 	}

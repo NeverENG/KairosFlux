@@ -3,10 +3,13 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync/atomic"
 )
+
+var ErrRowLimit = errors.New("storage: term result exceeds row limit")
 
 // TermCursor is a caller-owned, bounded hint for one repeated intersection.
 // It holds no file descriptors. Dropping it never changes query semantics.
@@ -28,6 +31,7 @@ type termView struct {
 type termPrefix struct {
 	view          termView
 	exact         []LogEntry
+	over          int // Proven to exceed this positive limit in view. No partial rows.
 	files         []*SSTableMeta
 	hits, anchors map[string][]byte
 }
@@ -40,6 +44,15 @@ func (m *Engine) TrackTerms(revision string, terms ...string) *TermCursor {
 }
 
 func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
+	return c.ReadLimit(ctx, 0)
+}
+
+// ReadLimit rejects an oversized result without returning a partial selection.
+// Zero means unlimited. The limit counts only verified, visible rows.
+func (c *TermCursor) ReadLimit(ctx context.Context, maxRows int) ([]LogEntry, ProbeStats, error) {
+	if maxRows < 0 {
+		return nil, ProbeStats{}, ErrRowLimit
+	}
 	if c.engine == nil {
 		return nil, ProbeStats{}, ErrProjection
 	}
@@ -47,8 +60,8 @@ func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
 		return nil, ProbeStats{}, err
 	}
 	prev := c.prev.Load()
-	if rows, stats := c.cached(prev); rows != nil {
-		return rows, stats, ctx.Err()
+	if rows, stats, err := c.cached(ctx, prev, maxRows); rows != nil || err != nil {
+		return rows, stats, err
 	}
 	// Only misses queue behind a scan. A cancelled waiter never needs
 	// the current reader to finish verification.
@@ -63,39 +76,46 @@ func (c *TermCursor) Read(ctx context.Context) ([]LogEntry, ProbeStats, error) {
 	}
 	if latest := c.prev.Load(); latest != prev {
 		prev = latest
-		if rows, stats := c.cached(prev); rows != nil {
-			return rows, stats, ctx.Err()
+		if rows, stats, err := c.cached(ctx, prev, maxRows); rows != nil || err != nil {
+			return rows, stats, err
 		}
 	}
 	// probeTerms clones the maps before applying overlays. Publish the
-	// new immutable prefix only after the entire read succeeds.
+	// new immutable prefix only after a complete read or proven overflow.
 	var next termPrefix
 	if prev != nil {
 		next = *prev
 	}
-	rows, stats, err := c.engine.probeTerms(ctx, &next, c.revision, c.terms...)
+	rows, stats, err := c.engine.probeTerms(ctx, &next, maxRows, c.revision, c.terms...)
+	if err == errVerifiedOverflow {
+		c.prev.Store(&next)
+		return nil, stats, ErrRowLimit
+	}
 	if err == nil {
 		c.prev.Store(&next)
 	}
 	return rows, stats, err
 }
 
-func (c *TermCursor) cached(prev *termPrefix) ([]LogEntry, ProbeStats) {
-	if prev == nil || prev.exact == nil {
-		return nil, ProbeStats{}
+func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int) ([]LogEntry, ProbeStats, error) {
+	if prev == nil || (prev.exact == nil && (maxRows == 0 || maxRows > prev.over)) {
+		return nil, ProbeStats{}, nil
 	}
 	m := c.engine
 	m.mu.RLock()
 	current := termView{m.sst.snapshot.Load(), m.termEpoch}
 	m.mu.RUnlock()
 	if current != prev.view {
-		return nil, ProbeStats{}
+		return nil, ProbeStats{}, nil
 	}
 	stats := ProbeStats{ReusedResult: true}
 	if current.tables != nil {
 		stats.ReusedTables = len(*current.tables)
 	}
-	return copyResult(prev.exact), stats
+	if prev.over > 0 || (maxRows > 0 && len(prev.exact) > maxRows) {
+		return nil, stats, ErrRowLimit
+	}
+	return copyResult(prev.exact), stats, ctx.Err()
 }
 
 func (prev *termPrefix) reuse(tables []termTable) int {

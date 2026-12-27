@@ -2,6 +2,7 @@ package selection
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"slices"
@@ -90,6 +91,73 @@ func BenchmarkConcurrentRefresh(b *testing.B) {
 				b.ReportMetric(float64(durations[(p*b.N+99)/100-1])/1e6, fmt.Sprintf("p%d-ms", p))
 			}
 			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "req/s")
+		})
+	}
+}
+
+// Exercise the skill directly, excluding HTTP and fixture construction.
+// A rejected refresh must never return a partial snapshot receipt.
+func BenchmarkOversizedRefresh(b *testing.B) {
+	idx, err := semantic.KV().Index("profiles")
+	if err != nil {
+		b.Fatal(err)
+	}
+	db, err := kf.NewEmbedded(kf.Options{DataDir: b.TempDir(), Projection: idx.Projection()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	archive, err := kf.NewEmbedded(kf.Options{DataDir: b.TempDir()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer archive.Close()
+	for i := range 512 {
+		if _, err := db.PutVersioned(fmt.Sprintf("p:%03d", i), []byte(`{"ref":"M0"}`), 1, "fixture", 1); err != nil {
+			b.Fatal(err)
+		}
+	}
+	scope := evidence.Scope{Name: "profile/M0", Until: 10}
+	raw, err := json.Marshal(request{scope})
+	if err != nil {
+		b.Fatal(err)
+	}
+	newSkill := func() a2a.Skill {
+		watch, err := idx.Watch(db, semantic.Filter{Contains: []string{"M0"}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		skill, err := Skill(watch, archive, scope, 8)
+		if err != nil {
+			b.Fatal(err)
+		}
+		return skill
+	}
+	for _, mode := range []string{"fresh", "repeat"} {
+		b.Run(mode, func(b *testing.B) {
+			skill := newSkill()
+			if reply, err := skill.Run(b.Context(), raw); err != ErrTooManyRows || reply != nil {
+				b.Fatal(reply, err)
+			}
+			delays := make([]time.Duration, b.N)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				start := time.Now()
+				if mode == "fresh" {
+					skill = newSkill()
+				}
+				reply, err := skill.Run(b.Context(), raw)
+				delays[i] = time.Since(start)
+				if err != ErrTooManyRows || reply != nil {
+					b.Fatal(reply, err)
+				}
+			}
+			b.StopTimer()
+			slices.Sort(delays)
+			for _, p := range []int{50, 95, 99} {
+				b.ReportMetric(float64(delays[(len(delays)*p+99)/100-1])/1e3, fmt.Sprintf("p%d-us", p))
+			}
 		})
 	}
 }

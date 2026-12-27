@@ -48,12 +48,12 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			source, _, err := watch.Read(ctx, "selection")
+			source, _, err := watch.ReadLimit(ctx, "selection", maxRows)
+			if errors.Is(err, semantic.ErrRowLimit) {
+				return nil, ErrTooManyRows
+			}
 			if err != nil {
 				return nil, err
-			}
-			if len(source.Refs) > maxRows {
-				return nil, ErrTooManyRows
 			}
 			// The watch and scope are fixed. Compare every ordered pin (including
 			// sequence and hash) after a fresh read, before serializing the manifest.

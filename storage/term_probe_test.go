@@ -348,3 +348,52 @@ func TestTermVerificationIsPerRow(t *testing.T) {
 		db.Flush()
 	}
 }
+
+func TestCursorRowLimit(t *testing.T) {
+	p := wordIndex()
+	p.Anchor = func([]byte) string { return "head" }
+	p.Visible = func(k, v, head []byte) (bool, error) { return string(k) != string(head), nil }
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	for _, key := range []string{"a", "b", "c", "d"} {
+		if err := db.Put([]byte(key), []byte("yes")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Put([]byte("head"), []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	db.Flush()
+	cursor := db.TrackTerms(p.Revision, "yes")
+	reject := func(limit, checked int, reused bool) {
+		t.Helper()
+		rows, stats, err := cursor.ReadLimit(t.Context(), limit)
+		if err != ErrRowLimit || rows != nil || stats.RowsChecked != checked || stats.ReusedResult != reused {
+			t.Fatal(rows, stats, err)
+		}
+	}
+	reject(1, 2, false)
+	reject(1, 0, true)
+	reject(2, 3, false)
+	reject(1, 0, true)
+	rows, stats, err := cursor.Read(t.Context())
+	if err != nil || len(rows) != 3 || stats.HiddenRows != 1 || string(rows[0].Key) != "b" {
+		t.Fatal(rows, stats, err)
+	}
+	reject(2, 0, true)
+	rows, stats, err = cursor.ReadLimit(t.Context(), 3)
+	if err != nil || len(rows) != 3 || !stats.ReusedResult {
+		t.Fatal(rows, stats, err)
+	}
+	if err := db.Delete([]byte("d")); err != nil {
+		t.Fatal(err)
+	}
+	reject(1, 2, false)
+	if err := db.Delete([]byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	rows, stats, err = cursor.ReadLimit(t.Context(), 1)
+	if err != nil || len(rows) != 1 || string(rows[0].Key) != "b" || stats.ReusedResult {
+		t.Fatal(rows, stats, err)
+	}
+}

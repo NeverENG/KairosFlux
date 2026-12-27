@@ -15,6 +15,9 @@ import (
 
 var ErrProjection = errors.New("storage: missing or incompatible term projection")
 
+// Distinguish our own exact count from errors returned by projections.
+var errVerifiedOverflow = errors.New("storage: verified overflow")
+
 type ProbeStats struct {
 	ReusedResult                                                                                 bool
 	MemoryRows, IndexBytes, BlocksRead, BlocksSkipped, ShadowBlocks, FallbackBlocks, RowsChecked int
@@ -49,10 +52,10 @@ type probe struct {
 // LookupTerms returns the exact intersection in physical key order. Signatures
 // select candidates; only the latest visible value is decoded for verification.
 func (m *Engine) LookupTerms(ctx context.Context, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
-	return m.probeTerms(ctx, nil, revision, terms...)
+	return m.probeTerms(ctx, nil, 0, revision, terms...)
 }
 
-func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
+func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, revision string, terms ...string) ([]LogEntry, ProbeStats, error) {
 	p := probe{project: m.opts.Projection, hits: map[string][]byte{}}
 	project := m.opts.Projection
 	if !project.enabled() || project.Revision != revision || len(terms) == 0 {
@@ -119,7 +122,10 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 			}
 		}
 	}
-	out, err := p.verify(ctx, terms)
+	out, err := p.verify(ctx, terms, maxRows)
+	if err == errVerifiedOverflow && prev != nil {
+		*prev = termPrefix{view: p.view, over: maxRows}
+	}
 	if err != nil {
 		return nil, p.stats, err
 	}
@@ -134,7 +140,7 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 	return out, p.stats, nil
 }
 
-func (p *probe) verify(ctx context.Context, terms []string) ([]LogEntry, error) {
+func (p *probe) verify(ctx context.Context, terms []string, maxRows int) ([]LogEntry, error) {
 	if len(p.hits) == 0 {
 		return nil, nil
 	}
@@ -178,6 +184,9 @@ func (p *probe) verify(ctx context.Context, terms []string) ([]LogEntry, error) 
 			return nil, err
 		}
 		if matched == len(lastSeen) {
+			if maxRows > 0 && len(accepted) == maxRows {
+				return nil, errVerifiedOverflow
+			}
 			accepted = append(accepted, k)
 		}
 	}
