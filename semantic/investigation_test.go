@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ChronoBrew/KairosFlux/a2a"
+	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 	"github.com/ChronoBrew/KairosFlux/skills/identity"
 )
@@ -169,5 +170,50 @@ func TestInterpretWithoutSelfConfirmation(t *testing.T) {
 	mismatch := check(changed, 2, semantic.Conflicting)
 	if mismatch.Counterexample == nil || mismatch.Counterexample.First.Right == mismatch.Counterexample.Second.Right {
 		t.Fatal(mismatch)
+	}
+}
+
+func TestResumeOntology(t *testing.T) {
+	ctx := context.Background()
+	m := semantic.KV()
+	base, archive := dataset(t, "", "")
+	o, _ := m.Ontology(base)
+	s, source := bridge(t, "registry", "", 2)
+	o, err := o.Learn(ctx, ownership, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := publish(t, "billing", "", ownership)
+	q := semantic.Question{Source: "members", Key: "m:M0"}
+	plan, err := o.Plan(ctx, q, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := plan.Run(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := report.Ontology.Save(ctx, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := m.OpenOntology(ctx, base, archive, id, map[string]evidence.Archive{"registry": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := opened.Save(ctx, archive)
+	if err != nil || id != again || len(opened.Terms()[0].Missing) != 1 {
+		t.Fatal(err, id, again)
+	}
+	resume, err := opened.Plan(ctx, q, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := resume.Run(ctx, 1)
+	if err != nil || result.Conclusions[0].After.State != semantic.Corroborated {
+		t.Fatal(err, result.Attempts)
+	}
+	if _, err := m.OpenOntology(ctx, base, archive, id, nil); err == nil {
+		t.Fatal("missing archive silently dropped")
 	}
 }
