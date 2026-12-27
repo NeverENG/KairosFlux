@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
+
 	"net/http/httptrace"
 	"slices"
 	"sync"
@@ -12,12 +12,8 @@ import (
 	"testing"
 	"time"
 
-	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/a2a"
 	"github.com/ChronoBrew/KairosFlux/evidence"
-	"github.com/ChronoBrew/KairosFlux/internal/benchdata"
-	"github.com/ChronoBrew/KairosFlux/semantic"
-	"github.com/ChronoBrew/KairosFlux/storage"
 )
 
 func benchmarkRefreshClients(b *testing.B, read func() (*evidence.Snapshot, error), expected string) {
@@ -74,43 +70,10 @@ func BenchmarkRefreshPoolMillion(b *testing.B)    { benchmarkProfileRefresh(b, 1
 func BenchmarkRefreshPoolTenMillion(b *testing.B) { benchmarkProfileRefresh(b, 10_000_000, true) }
 
 func benchmarkProfileRefresh(b *testing.B, count int, comparePools bool) {
-	idx, err := semantic.KV().Index("profiles")
-	if err != nil {
-		b.Fatal(err)
-	}
-	opts := kf.Options{DataDir: b.TempDir(), Projection: idx.Projection()}
-	metas, err := benchdata.Profiles(storage.Options{Dir: opts.DataDir, Projection: opts.Projection}, count)
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Logf("rows=%d tables=%d", count, len(metas))
-	db, err := kf.NewEmbedded(opts)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer db.Close()
-	archive, err := kf.NewEmbedded(kf.Options{DataDir: b.TempDir()})
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer archive.Close()
-	const key = "profile/0500001"
-	const east = `{"owner":"M500001","region":"east"}`
-	watch, err := idx.Watch(db, semantic.Filter{Equal: map[string]string{"value/owner": "M500001", "value/region": "east"}})
-	if err != nil {
-		b.Fatal(err)
-	}
-	scope := evidence.Scope{Name: "profile/M500001", Until: 100}
-	skill, err := Skill(watch, archive, scope, 1)
-	if err != nil {
-		b.Fatal(err)
-	}
-	h, err := a2a.NewHandler("http://localhost", "profiles", "test", skill)
-	if err != nil {
-		b.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	defer srv.Close()
+	f := startProfiles(b, count)
+	db, archive, srv, scope := f.db, f.archive, f.srv, f.scope
+	const key = profileKey
+	const east = initialProfile
 	client := srv.Client()
 	client.Timeout = 30 * time.Second
 	read := func() (*evidence.Snapshot, error) {
