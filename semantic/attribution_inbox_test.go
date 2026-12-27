@@ -1,0 +1,231 @@
+package semantic_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	kf "github.com/ChronoBrew/KairosFlux"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/profile/attribution"
+	"github.com/ChronoBrew/KairosFlux/semantic"
+	"github.com/ChronoBrew/KairosFlux/skills/changes"
+)
+
+// The journal deliberately hides ArchiveConcurrency, making writes serial.
+type serialInbox struct{ attribution.Journal }
+
+var errStaging = errors.New("interrupted before publishing inbox manifest")
+
+type interruptInbox struct {
+	serialInbox
+	blocks int
+}
+
+func (i *interruptInbox) PutVersionedIf(key string, n uint64, p []byte, ts int64, source string, schema uint32) (uint64, bool, error) {
+	if strings.Count(key, ":") == 3 {
+		return 0, false, errStaging
+	}
+	i.blocks++
+	return i.Journal.PutVersionedIf(key, n, p, ts, source, schema)
+}
+
+type damagedInbox struct{ serialInbox }
+
+func (i damagedInbox) GetVersion(key string, n uint64) (evidence.Version, bool, error) {
+	v, ok, err := i.Journal.GetVersion(key, n)
+	if ok && strings.Count(key, ":") == 4 {
+		v.Payload = []byte("damaged")
+	}
+	return v, ok, err
+}
+
+func TestAttributionInbox(t *testing.T) {
+	ctx := t.Context()
+	const total = 768
+	f := prepareObjectDeliveries(t, 3, false, total/48)
+	reader := f.feed.BindRecent(ctx, f.binding, f.rules...)
+	s := changesServer(t, reader, remoteSub, total)
+	opts := kf.Options{DataDir: t.TempDir()}
+	db, err := kf.NewEmbedded(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if db != nil {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	reopen := func() {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = kf.Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	interrupted := &interruptInbox{serialInbox: serialInbox{db}}
+	box := changes.Inbox{Store: interrupted, Subscription: remoteSub}
+	receive := func() (*changes.Stored, error) { return box.Receive(ctx, s.Client(), s.URL, total) }
+	if d, err := receive(); d != nil || !errors.Is(err, errStaging) || interrupted.blocks != 3 {
+		t.Fatal(d, err, interrupted.blocks)
+	}
+	reopen()
+	box.Store = db
+	if n, err := box.Head(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if _, err := box.Replay(ctx, 1, func(changes.Change) error { t.Fatal("uncommitted change"); return nil }); !errors.Is(err, attribution.ErrFeed) {
+		t.Fatal(err)
+	}
+	// Restart after publication but before remote Ack. Two competing readers
+	// must both recover the same batch, with only one cursor advancement.
+	first, err := receive()
+	if err != nil || first == nil || first.Sequence != 1 {
+		t.Fatal(first, err)
+	}
+	reopen()
+	box.Store = db
+	var expected []changes.Batch
+	for n := uint64(1); n <= 3; n++ {
+		want, err := changes.NextPaged(ctx, s.Client(), s.URL, remoteSub, total)
+		if err != nil || want == nil {
+			t.Fatal(err)
+		}
+		expected = append(expected, want.Batch)
+		stored, err := receive()
+		if err != nil || stored == nil || stored.Sequence != n || stored.Checkpoint != want.Checkpoint || stored.Total != total {
+			t.Fatal(stored, err)
+		}
+		if ok, err := stored.Ack(ctx); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if n == 1 {
+			if ok, err := first.Ack(ctx); err != nil || ok {
+				t.Fatal(ok, err)
+			}
+		}
+	}
+	if d, err := receive(); err != nil || d != nil {
+		t.Fatal(d, err)
+	}
+	reopen()
+	box.Store = db
+	if n, err := box.Head(ctx); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	for _, want := range expected {
+		var got []changes.Change
+		id, err := box.Replay(ctx, want.Sequence, func(c changes.Change) error { got = append(got, c); return nil })
+		if err != nil || id != want.Checkpoint || !slices.Equal(got, want.Changes) {
+			t.Fatal(want.Sequence, id, err, len(got))
+		}
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	visited := 0
+	if _, err := box.Replay(cancelCtx, 2, func(c changes.Change) error { visited++; cancel(); return nil }); !errors.Is(err, context.Canceled) || visited != 1 {
+		t.Fatal(err, visited)
+	}
+	box.Store = damagedInbox{serialInbox{db}}
+	if _, err := box.Replay(ctx, 3, func(changes.Change) error { t.Fatal("corrupt change"); return nil }); err == nil {
+		t.Fatal("corruption accepted")
+	}
+}
+
+// Compare identical durable ingestion with or without grouped block writes.
+// All consumers share one local database, with separate subscription keys.
+func BenchmarkAttributionInbox(b *testing.B) {
+	const total, waves = 12288, 3
+	f := prepareObjectDeliveries(b, waves, false, total/48)
+	for _, mode := range []string{"serial", "grouped"} {
+		for _, n := range []int{1, 4} {
+			b.Run(fmt.Sprintf("%s/consumers=%d", mode, n), func(b *testing.B) {
+				if b.N != 1 {
+					b.Fatal("use -benchtime=1x")
+				}
+				db, err := kf.NewEmbedded(kf.Options{DataDir: b.TempDir()})
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer func() {
+					if err := db.Close(); err != nil {
+						b.Error(err)
+					}
+				}()
+				var store attribution.Journal = db
+				if mode == "serial" {
+					store = serialInbox{db}
+				}
+				ctx := b.Context()
+				reader := f.feed.BindRecent(ctx, f.binding, f.rules...)
+				lat := make([]time.Duration, n*waves)
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for j := range n {
+					name := fmt.Sprintf("agent/%d/%d/%d", len(mode), n, j)
+					s := changesServer(b, reader, name, total)
+					box := changes.Inbox{Store: store, Subscription: name}
+					client := &http.Client{Transport: s.Client().Transport, Timeout: 30 * time.Second}
+					wg.Go(func() {
+						<-start
+						original := make([]changes.Change, 0, total)
+						var initial string
+						for k := range waves {
+							since := time.Now()
+							d, err := box.Receive(ctx, client, s.URL, total)
+							if err != nil || d == nil || d.Total != total || d.Sequence != uint64(k+1) {
+								b.Error(name, k, d, err)
+								return
+							}
+							count := 0
+							id, err := box.Replay(ctx, d.Sequence, func(c changes.Change) error {
+								if k == 0 {
+									if c.State != semantic.Corroborated || c.Proof == "" {
+										return errors.New("initial proof")
+									}
+									original = append(original, c)
+								} else if count >= len(original) || k == 1 && (c.State != semantic.Pending || c.Alias != original[count].Alias || c.Withdrawn != original[count].Proof) || k == 2 && c != original[count] {
+									return errors.New("unexpected change")
+								}
+								count++
+								return nil
+							})
+							if err != nil || count != total || id != d.Checkpoint || k == 2 && initial != id {
+								b.Error(name, k, err, count)
+								return
+							}
+							if k == 0 {
+								initial = id
+							}
+							if ok, err := d.Ack(ctx); err != nil || !ok {
+								b.Error(ok, err)
+								return
+							}
+							lat[j*waves+k] = time.Since(since)
+						}
+					})
+				}
+				b.ReportAllocs()
+				b.ResetTimer()
+				close(start)
+				wg.Wait()
+				b.StopTimer()
+				slices.Sort(lat)
+				b.ReportMetric(float64(len(lat)*total)/b.Elapsed().Seconds(), "changes/s")
+				for _, p := range []int{50, 95, 99} {
+					b.ReportMetric(float64(lat[(len(lat)*p-1)/100])/1e6, fmt.Sprintf("p%d-ms", p))
+				}
+			})
+		}
+	}
+}
