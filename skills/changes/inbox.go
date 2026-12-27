@@ -236,7 +236,7 @@ func (i Inbox) readBlock(ctx context.Context, key, hash string) ([]byte, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := immutable.Read(i.Store, key+":"+hash, 1, hash)
+	raw, err := immutable.ReadView(i.Store, key+":"+hash, 1, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +244,7 @@ func (i Inbox) readBlock(ctx context.Context, key, hash string) ([]byte, error) 
 }
 
 func decodeBlock(raw []byte, remaining int) ([]Change, error) {
-	var rows []Change
+	rows := make([]Change, 0, min(blockRows, remaining))
 	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 || len(rows) > min(blockRows, remaining) {
 		return nil, attribution.ErrFeed
 	}
@@ -288,8 +288,14 @@ func (i Inbox) Lookup(ctx context.Context, seq uint64, alias string) (*Change, s
 		if alias < first.Alias {
 			hi = mid
 		} else {
-			candidate = raw
 			lo = mid + 1
+			if lo == hi || alias == first.Alias {
+				candidate = raw
+				break
+			}
+			// A later probe may reuse the reader's buffer. Keep one
+			// private candidate, reusing its capacity across probes.
+			candidate = append(candidate[:0], raw...)
 		}
 	}
 	if candidate == nil {

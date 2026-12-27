@@ -12,9 +12,24 @@ import (
 
 	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/a2a"
+	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/profile/attribution"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 )
+
+// Simulate a serial adapter that lends one buffer until its next read.
+type scratchJournal struct {
+	attribution.Journal
+	buf []byte
+}
+
+func (j *scratchJournal) GetVersion(key string, seq uint64) (evidence.Version, bool, error) {
+	v, ok, err := j.Journal.GetVersion(key, seq)
+	clear(j.buf)
+	j.buf = append(j.buf[:0], v.Payload...)
+	v.Payload = j.buf
+	return v, ok, err
+}
 
 // Vary the sender's transport boundaries without changing logical content.
 // A malformed tail arrives only after one full group of local writes.
@@ -103,6 +118,16 @@ func TestInboxPublication(t *testing.T) {
 	}
 	if _, err := box.Replay(ctx, 2, func(Change) error { t.Fatal("nonempty"); return nil }); err != nil {
 		t.Fatal(err)
+	}
+	// Block 9 is the first candidate. Its bytes must survive several
+	// later probes into blocks strictly to its right.
+	borrowed := Inbox{Store: &scratchJournal{Journal: db}, Subscription: name}
+	for _, j := range []int{1, 255, 2305, 4300, 4607} {
+		alias := fmt.Sprintf("account/%05d", j)
+		hit, _, err := borrowed.Lookup(ctx, 1, alias)
+		if err != nil || hit == nil || hit.Alias != alias || hit.State != semantic.Pending {
+			t.Fatal("reused buffer", j, hit, err)
+		}
 	}
 	for _, alias := range []string{"a", "account/00000+", "account/00255+", "account/04608"} {
 		for _, seq := range []uint64{1, 2} {
