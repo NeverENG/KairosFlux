@@ -19,6 +19,12 @@ This illustrates ownership, not a promise that every Python/Rust research object
 - The root Go `Engine` exports `NewEmbedded`, `Open`, and `Serve`. Embedded mode opens no network listener and supports standalone only. It shares the storage and core routing path with the production `Node`, but **does not automatically load** the `contracts/` validation files. Do not assume the two startup modes validate all inputs identically.
 - `client/python/bandb_client.py` supports Kair quote ingestion and some v2 operations. The Go AI Context/Proposal entry points are in `kairosflux.go`; this does not imply equivalent high-level Python methods already exist.
 
+## Standalone version publication and recovery
+
+When connected directly to a standalone `KVServer`, `TemporalStore` appends the version record and its `:current` pointer consecutively to the WAL with one shared sync. The server applies the version before the pointer in memory and excludes checkpoints throughout publication. Both records retain the existing format and respect per-key ordering with other writes. Raft and custom store adapters keep their existing two-write path.
+
+A crash before acknowledgement may leave a complete version followed by a torn pointer. Recovery removes the incomplete tail and preserves the previous head. Use `CurrentVersion` to resolve the published version and check its digest. Raw version reads can expose unpublished records. After an ambiguous outcome, check the current sequence and content before retrying. Ordered publication provides neither general two-key rollback nor detection of arbitrary disk corruption.
+
 ## Optional and pending removal
 
 `raft/` and `cluster/` contain optional distributed paths. Server-side `SCAN` currently reads only the local shard; it does not perform cross-shard scatter-gather and is not a complete distributed time-range query.
