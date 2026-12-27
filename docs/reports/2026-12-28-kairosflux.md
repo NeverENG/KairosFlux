@@ -2268,3 +2268,42 @@ GOMEMLIMIT=2GiB go test ./skills/selection -run '^$' -bench '^BenchmarkBurstTenM
 GOMEMLIMIT=1GiB go test ./semantic -run '^$' -bench '^BenchmarkInboxAlias$' -benchtime=384x -benchmem -timeout=95s
 go test -race ./skills/changes ./semantic -run '^Test(InboxPublication|AttributionInbox|InboxWALRecovery)$' -count=3 -timeout=120s
 ```
+
+## 06:16 · 画像点查与恢复时，哪些字节需要保留
+
+上一轮单人点查仍分配约 521 KiB。对 8,192 次 Lookup 的分配采样中，Lookup 路径约 4,183 MiB，其中 bytes.Clone 约 3,443 MiB。版本读取已交付私有负载，归档层校验后又复制一次。自定义读取器也可能借出同一块内存，直接删除所有复制会破坏历史证据。
+
+`95aaabd` 给不可变记录增加只读视图，在键、序号、实际摘要和持久化摘要校验后立即解码。需要跨读取保存的快照证据仍取独立副本。检查点恢复与重复归档校验可省去第二次复制。`33f5d95` 将此路径接入收件箱。二分查找只为需要跨探测保留的候选块复制字节，并复用本次调用的容量。最终解码按最多 256 行预留空间。遇到极长别名提前切块时可能高估行数。
+
+### 与 4a4a25e 同机对照
+
+沿用上节三批、12,288 个别名的本地测试，补测 48 个付款人别名从检查点恢复，断言恢复不重跑业务解码。三组均按 ABBA，每版两轮，列出两轮各指标的均值。每版样本数为两轮之和，RSS 包含建库，查询计时不含建库。restore 延迟为微秒。
+
+| 路径 | 版本 | 样本数 | 次/s | p50 / p95 / p99 | B/次 | 分配/次 | 峰值 RSS MiB |
+|---|---|---:|---:|---|---:|---:|---:|
+| lookup (ms) | old | 8,192 | 3,298.0 | 0.3025 / 0.3488 / 0.4786 | 533,901 | 1,179 | 201.6 |
+| lookup (ms) | new | 8,192 | 3,365.5 | 0.2986 / 0.3335 / 0.4206 | 329,350 | 1,166 | 203.1 |
+| replay (ms) | old | 512 | 123.2 | 8.2910 / 9.3015 / 9.6300 | 7,294,760 | 46,410 | 202.0 |
+| replay (ms) | new | 512 | 127.2 | 8.0870 / 8.8540 / 9.3095 | 4,286,504 | 45,978 | 201.5 |
+| restore (us) | old | 1,024 | 555.8 | 1765.5000 / 2112.5000 / 2716.5000 | 1,780,342 | 13,765 | 28.1 |
+| restore (us) | new | 1,024 | 560.9 | 1744.5000 / 2083.5000 / 2887.5000 | 1,658,656 | 13,750 | 28.3 |
+
+查询与整批重放每次分配字节分别减少 38.3%、41.2%，吞吐分别提高约 2%、3%，整进程峰值常驻内存没有明显下降。恢复分配减少约 6.8%，首组 p99 从 2.717 增至 2.888 ms。保留这次反向结果，并以 BAAB、ABBA 交错复测，每轮 2,048 次，各版四轮统计量取中位数。
+
+| 路径 | 版本 | 样本数 | 次/s | p50 / p95 / p99 | B/次 | 分配/次 | 峰值 RSS MiB |
+|---|---|---:|---:|---|---:|---:|---:|
+| restore (us) | old | 8,192 | 585.9 | 1697.0000 / 1917.5000 / 2159.0000 | 1,776,140 | 13,764 | 28.6 |
+| restore (us) | new | 8,192 | 594.6 | 1686.5000 / 1843.0000 / 2102.0000 | 1,655,604 | 13,748 | 28.4 |
+
+复测 p99 从 2.159 到 2.102 ms，方向与首组相反。可复现收益集中于分配字节，暂不主张检查点恢复尾延迟有稳定改善。所有基准均通过。独立验证复用单一缓冲区的读取器、截限视图容量、保存副本隔离和两类摘要不一致，三轮竞态测试通过。涉及的认知模块竞态测试、全仓普通测试和 go vet 均通过。
+
+复现时分别编译两版 semantic 测试二进制，用 /usr/bin/time -l 记录峰值。本机 /tmp/kf-night-1227/aliasalloc 下 compare、check、confirm 记录运行顺序，report.py 和 confirm.py 分组统计，base.prof 是旧版采样。
+
+```sh
+export GOMEMLIMIT=1GiB
+go test ./semantic -run '^$' -bench '^BenchmarkInboxAlias$/^lookup$' -benchtime=4096x -benchmem -timeout=95s
+go test ./semantic -run '^$' -bench '^BenchmarkInboxAlias$/^replay$' -benchtime=256x -benchmem -timeout=95s
+go test ./semantic -run '^$' -bench '^BenchmarkAttributionRestore$' -benchtime=2048x -benchmem -timeout=95s
+go test -race ./internal/immutable ./skills/changes -count=3 -timeout=100s
+go test -race ./belief ./branch ./dependency ./evidence ./profile/... ./semantic ./skills/changes -timeout=230s
+```
