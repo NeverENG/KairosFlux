@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -80,84 +81,120 @@ func (x *Index) Refresh(next *evidence.Snapshot) (*Index, Report, error) {
 }
 
 func (x *Index) project(s *evidence.Snapshot, r Report) (*Index, Report, error) {
-	y := &Index{snapshot: s, def: x.def, size: x.size, complete: true, events: make(map[Ref]Event), groups: make(map[Group]*projection)}
-	cuts := s.Cuts()
-	for _, c := range cuts {
-		y.complete = y.complete && c.Complete
-	}
+	y := &Index{snapshot: s, def: x.def, size: x.size, complete: s.Complete(), events: x.events, groups: x.groups}
 	r.CoverageChanged = x.complete != y.complete
 	if x.snapshot != nil && !r.CoverageChanged && len(r.Delta.Changes) == 0 {
-		y.events, y.groups = x.events, x.groups
 		return y, r, nil
 	}
 	w := s.Scope()
-	touched := make(map[Group]bool)
-	for _, c := range cuts {
-		for _, pin := range c.Refs {
-			e, ok := x.events[pin]
-			if !ok {
-				data, err := s.Resolve(pin)
-				if err != nil {
+	inside := func(e Event) bool { return e.At >= w.From && e.At < w.Until }
+	// A touched group starts with only its new rows. Retain the surviving rows
+	// from its previous plan below, without enumerating unrelated events.
+	touched := make(map[Group][]observation)
+	add := func(pin Ref, previous Ref) error {
+		e, known := x.events[previous]
+		if !known || previous.PayloadHash != pin.PayloadHash {
+			data, err := s.Resolve(pin)
+			if err != nil {
+				return err
+			}
+			e, err = x.def.Decode(data)
+			if err != nil {
+				return fmt.Errorf("%w: %s/%s: %w", ErrInvalidInput, pin.Source, pin.Key, err)
+			}
+			if e.Group.Subject == "" || e.Unknown != (e.Kind == "") {
+				return ErrInvalidInput
+			}
+			r.Decoded++
+		}
+		y.events[pin] = e
+		if inside(e) {
+			touched[e.Group] = append(touched[e.Group], observation{e, pin})
+		}
+		return nil
+	}
+	if x.snapshot == nil {
+		y.events = map[Ref]Event{}
+		y.groups = map[Group]*projection{}
+		for _, cut := range s.Cuts() {
+			for _, pin := range cut.Refs {
+				if err := add(pin, Ref{}); err != nil {
 					return nil, Report{}, err
 				}
-				e, err = x.def.Decode(data)
-				if err != nil {
-					return nil, Report{}, fmt.Errorf("%w: %s/%s: %w", ErrInvalidInput, c.Name, pin.Key, err)
+			}
+		}
+	} else {
+		y.groups = maps.Clone(x.groups)
+		if len(r.Delta.Changes) > 0 {
+			y.events = maps.Clone(x.events)
+		}
+		for _, c := range r.Delta.Changes {
+			if old, ok := x.events[c.Before]; ok {
+				delete(y.events, c.Before)
+				if inside(old) {
+					if _, seen := touched[old.Group]; !seen {
+						touched[old.Group] = nil
+					}
 				}
-				if e.Group.Subject == "" || e.Unknown != (e.Kind == "") {
-					return nil, Report{}, ErrInvalidInput
+			}
+			if c.After.Seq != 0 {
+				if err := add(c.After, c.Before); err != nil {
+					return nil, Report{}, err
 				}
-				r.Decoded++
 			}
-			y.events[pin] = e
-			if e.At < w.From || e.At >= w.Until {
-				continue
-			}
-			if !ok || x.complete != y.complete {
-				touched[e.Group] = true
-			}
-
 		}
-	}
-	for _, ch := range r.Delta.Changes {
-		if old, ok := x.events[ch.Before]; ok && old.At >= w.From && old.At < w.Until {
-			touched[old.Group] = true
-		}
-	}
-	for g, p := range x.groups {
-		if !touched[g] {
-			y.groups[g] = p
-		}
-	}
-	for pin, e := range y.events {
-		if !touched[e.Group] || e.At < w.From || e.At >= w.Until {
-			continue
-		}
-		if y.groups[e.Group] == nil {
-			y.groups[e.Group] = &projection{plan: y.plan(e.Group)}
-		}
-		p := y.groups[e.Group].plan
-		p.rows = append(p.rows, observation{e, pin})
 	}
 	r.Groups = make(map[Group]Impact)
-	for g := range touched {
-		p := y.groups[g]
-		if p == nil {
+	if r.CoverageChanged {
+		for g, old := range x.groups {
+			if _, changed := touched[g]; changed {
+				continue
+			}
+			// No action changed. Only the final interpretation depends on coverage.
+			p := *old
+			plan := *old.plan
+			plan.input.Complete = y.complete
+			p.plan = &plan
+			p.blocks = slices.Clone(old.blocks)
+			for i := range p.blocks {
+				p.blocks[i].plan = p.plan
+			}
+			p.result.Complete = y.complete
+			p.result.Value = truth(len(y.def.Steps), len(p.result.Certain), len(p.result.Possible), y.complete)
+			y.groups[g] = &p
+			r.Groups[g] = Impact{ReusedRows: len(plan.rows)}
+		}
+	}
+	for g, rows := range touched {
+		old := x.groups[g]
+		if old != nil {
+			for _, row := range old.plan.rows {
+				if _, live := y.events[row.ref]; live {
+					rows = append(rows, row)
+				}
+			}
+		}
+		if len(rows) == 0 {
+			delete(y.groups, g)
+			r.Groups[g] = Impact{}
 			continue
 		}
+		p := &projection{plan: y.plan(g)}
+		p.plan.rows = rows
 		if _, err := p.plan.ordered(); err != nil {
 			return nil, Report{}, err
 		}
-		impact, err := p.reduce(x.groups[g], x.size)
+		impact, err := p.reduce(old, x.size)
 		if err != nil {
 			return nil, Report{}, err
 		}
+		y.groups[g] = p
 		r.Groups[g] = impact
 	}
 	if x.snapshot == nil {
 		return y, r, nil
 	}
-	for g := range touched {
+	for g := range r.Groups {
 		a, b := x.Result(g), y.Result(g)
 		i := r.Groups[g]
 		i.ValueChanged = a.Value != b.Value

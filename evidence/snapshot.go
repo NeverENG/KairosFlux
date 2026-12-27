@@ -256,3 +256,13 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 	}
 	return s, nil
 }
+
+// Complete reports the conjunction of source coverage without copying pins.
+func (s *Snapshot) Complete() bool {
+	for _, c := range s.m.Cuts {
+		if !c.Complete {
+			return false
+		}
+	}
+	return len(s.m.Cuts) > 0
+}

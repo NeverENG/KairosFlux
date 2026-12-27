@@ -110,13 +110,7 @@ func (s Summary) Result() (Result, error) {
 func (p *Plan) explain(t transition) Result {
 	result := Result{
 		Group: p.input.Group, From: p.input.From, Until: p.input.Until,
-		Revision: p.revision, Value: Unknown, Complete: p.input.Complete,
-	}
-	switch {
-	case len(t.certain) == len(p.steps):
-		result.Value = True
-	case result.Complete && len(t.possible) < len(p.steps):
-		result.Value = False
+		Revision: p.revision, Value: truth(len(p.steps), len(t.certain), len(t.possible), p.input.Complete), Complete: p.input.Complete,
 	}
 	witness := func(indices path) []Match {
 		out := make([]Match, len(indices))
@@ -129,4 +123,14 @@ func (p *Plan) explain(t transition) Result {
 	result.Certain = witness(t.certain)
 	result.Possible = witness(t.possible)
 	return result
+}
+
+func truth(steps, certain, possible int, complete bool) Truth {
+	if certain == steps {
+		return True
+	}
+	if complete && possible < steps {
+		return False
+	}
+	return Unknown
 }
