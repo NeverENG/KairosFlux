@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -227,5 +229,88 @@ func BenchmarkAttributionInbox(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// Abrupt process exit bypasses Engine.Close. First stop after the local
+// publication but before Ack, then stop after the withdrawal blocks have
+// synced but before their manifest exists. Replace the HTTP handler each time.
+func TestInboxWALRecovery(t *testing.T) {
+	const total = 768
+	ctx := t.Context()
+	if phase := os.Getenv("KF_INBOX_CRASH_PHASE"); phase != "" {
+		db, err := kf.NewEmbedded(kf.Options{DataDir: os.Getenv("KF_INBOX_DIR")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		box := changes.Inbox{Store: db, Subscription: remoteSub}
+		client := &http.Client{Timeout: 10 * time.Second}
+		d, err := box.Receive(ctx, client, os.Getenv("KF_INBOX_URL"), total)
+		if err != nil || d == nil || d.Sequence != 1 || d.Total != total {
+			t.Fatal(d, err)
+		}
+		if phase == "published" {
+			os.Exit(77)
+		}
+		if ok, err := d.Ack(ctx); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		hold := &interruptInbox{serialInbox: serialInbox{db}}
+		box.Store = hold
+		if d, err := box.Receive(ctx, client, os.Getenv("KF_INBOX_URL"), total); d != nil || !errors.Is(err, errStaging) || hold.blocks != 3 {
+			t.Fatal(d, err, hold.blocks)
+		}
+		os.Exit(78)
+	}
+	f := prepareObjectDeliveries(t, 2, false, total/48)
+	reader := f.feed.BindRecent(ctx, f.binding, f.rules...)
+	dir := t.TempDir()
+	for j, phase := range []string{"published", "staged"} {
+		srv := changesServer(t, reader, remoteSub, total)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInboxWALRecovery$", "-test.timeout=45s")
+		cmd.Env = append(os.Environ(), "KF_INBOX_CRASH_PHASE="+phase, "KF_INBOX_DIR="+dir, "KF_INBOX_URL="+srv.URL)
+		out, err := cmd.CombinedOutput()
+		srv.Close()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 77+j {
+			t.Fatalf("%s %v %s", phase, err, out)
+		}
+	}
+	db, err := kf.Open(kf.Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	box := changes.Inbox{Store: db, Subscription: remoteSub}
+	if n, err := box.Head(ctx); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	proofs := map[string]string{}
+	if _, err := box.Replay(ctx, 1, func(c changes.Change) error { proofs[c.Alias] = c.Proof; return nil }); err != nil || len(proofs) != total {
+		t.Fatal(err, len(proofs))
+	}
+	srv := changesServer(t, reader, remoteSub, total)
+	d, err := box.Receive(ctx, srv.Client(), srv.URL, total)
+	if err != nil || d == nil || d.Sequence != 2 || d.Total != total {
+		t.Fatal(d, err)
+	}
+	if _, err := box.Replay(ctx, 2, func(c changes.Change) error {
+		if c.Withdrawn == "" || proofs[c.Alias] != c.Withdrawn || c.State != semantic.Pending {
+			return errors.New("unmatched withdrawal")
+		}
+		delete(proofs, c.Alias)
+		return nil
+	}); err != nil || len(proofs) != 0 {
+		t.Fatal(err, len(proofs))
+	}
+	if ok, err := d.Ack(ctx); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if d, err := box.Receive(ctx, srv.Client(), srv.URL, total); err != nil || d != nil {
+		t.Fatal(d, err)
 	}
 }
