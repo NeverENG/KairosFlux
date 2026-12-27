@@ -1,6 +1,7 @@
 package attribution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -25,8 +26,7 @@ type Tracker struct {
 	index     *profile.Index
 	ontology  semantic.Ontology
 	queries   map[string]Query
-	groups    map[string]profile.Group
-	fields    map[string]dependency.Fields
+	routes    map[profile.Group][]string
 	graph     *dependency.Graph
 	ruleCount int
 }
@@ -62,10 +62,14 @@ func Track(ctx context.Context, x *profile.Index, o semantic.Ontology, queries m
 		return nil, profile.ErrInvalidInput
 	}
 	t := &Tracker{index: x, ontology: o, queries: maps.Clone(queries), ruleCount: len(rules)}
-	in, err := t.input(ctx, nil, &Report{})
+	if x.Scope() != o.Scope() {
+		return nil, semantic.ErrCutMismatch
+	}
+	values, err := t.project(ctx, nil, &Report{})
 	if err != nil {
 		return nil, err
 	}
+	in := dependency.Input{Snapshot: x.Snapshot(), Projections: []dependency.Projection{{SnapshotID: x.SnapshotID(), Values: values}}}
 	t.graph, err = dependency.Build(ctx, in, rules...)
 	if err != nil {
 		return nil, err
@@ -97,67 +101,122 @@ func (t *Tracker) Refresh(ctx context.Context, o semantic.Ontology, events *evid
 		r.Dependencies = dependency.Report{Before: id, After: id, Reused: t.ruleCount}
 		return t, r, nil
 	}
-	in, err := next.input(ctx, t, &r)
+	values, err := next.project(ctx, t, &r)
 	if err != nil {
 		return nil, Report{}, err
 	}
-	next.graph, r.Dependencies, err = t.graph.Refresh(ctx, in)
+	delta := dependency.ProjectionDelta{Before: id, After: next.index.SnapshotID(), Replace: values}
+	next.graph, r.Dependencies, err = t.graph.Apply(ctx, next.index.Snapshot(), delta)
 	if err != nil {
 		return nil, Report{}, err
 	}
 	return next, r, nil
 }
 
-func (t *Tracker) input(ctx context.Context, prev *Tracker, r *Report) (dependency.Input, error) {
-	if t.index.Scope() != t.ontology.Scope() {
-		return dependency.Input{}, semantic.ErrCutMismatch
-	}
-	t.groups = make(map[string]profile.Group, len(t.queries))
-	t.fields = make(map[string]dependency.Fields, len(t.queries))
-	for alias, q := range t.queries {
+// Every group embeds its predicate and target revision. Only identity changes
+// can move a subscription. An event edit can use the previous routing table
+// directly, even for a group with no live events.
+func (t *Tracker) project(ctx context.Context, prev *Tracker, r *Report) (map[string]dependency.Fields, error) {
+	values := make(map[string]dependency.Fields)
+	evaluate := func(alias string, bind bool) error {
 		if err := ctx.Err(); err != nil {
-			return dependency.Input{}, err
+			return err
 		}
-		if prev != nil && !r.ChangedRoles[q.Predicate] {
-			g, bound := prev.groups[alias]
-			_, touched := r.Profile.Groups[g]
-			if !bound || (!touched && !r.Profile.CoverageChanged) {
-				if bound {
-					t.groups[alias] = g
-				}
-				t.fields[alias] = prev.fields[alias]
-				continue
-			}
-		}
-		d, err := Lookup(t.index, t.ontology, q.Predicate, q.Key, q.Object)
+		d, err := t.Explain(alias)
 		if err != nil {
-			return dependency.Input{}, err
+			return err
 		}
 		r.Rechecked++
-		f := dependency.Fields{"state": []byte(d.Identity.State)}
-		if d.Result != nil {
-			target, err := json.Marshal(d.Identity.Evidence[0].Binding.Right)
-			if err != nil {
-				return dependency.Input{}, err
-			}
-			t.groups[alias] = d.Result.Group
-			f["target"] = target
-			f["value"] = []byte(d.Result.Value)
-			f["complete"] = []byte(strconv.FormatBool(d.Result.Complete))
-			f["proof"] = []byte(d.Proof)
+		f, err := projectDecision(d)
+		if err != nil {
+			return err
 		}
-		t.fields[alias] = f
-		if prev != nil && prev.fields[alias]["proof"] != nil {
-			old := prev.fields[alias]
-			if prev.groups[alias] == t.groups[alias] && string(old["value"]) == string(f["value"]) {
-				continue
+		values[alias] = f
+		if bind && d.Result != nil {
+			g := d.Result.Group
+			t.routes[g] = append(t.routes[g], alias)
+		}
+		if prev != nil {
+			r.checkWithdrawal(prev.graph, alias, f)
+		}
+		return nil
+	}
+
+	if prev == nil || len(r.ChangedRoles) > 0 {
+		t.routes = make(map[profile.Group][]string)
+		for alias, q := range t.queries {
+			if prev == nil || r.ChangedRoles[q.Predicate] {
+				if err := evaluate(alias, true); err != nil {
+					return nil, err
+				}
 			}
-			if r.Withdrawn == nil {
-				r.Withdrawn = make(map[string]string)
+		}
+		if prev == nil {
+			return values, nil
+		}
+		for g, aliases := range prev.routes {
+			if !r.ChangedRoles[t.queries[aliases[0]].Predicate] {
+				t.routes[g] = aliases
 			}
-			r.Withdrawn[alias] = string(old["proof"])
+		}
+	} else {
+		t.routes = prev.routes
+	}
+
+	revisit := func(g profile.Group) error {
+		for _, alias := range t.routes[g] {
+			if values[alias] == nil {
+				if err := evaluate(alias, false); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if r.Profile.CoverageChanged {
+		for g := range t.routes {
+			if err := revisit(g); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		for g := range r.Profile.Groups {
+			if err := revisit(g); err != nil {
+				return nil, err
+			}
 		}
 	}
-	p := dependency.Projection{SnapshotID: t.index.SnapshotID(), Values: t.fields}
-	return dependency.Input{Snapshot: t.index.Snapshot(), Projections: []dependency.Projection{p}}, nil
+	return values, nil
+}
+
+func projectDecision(d Decision) (dependency.Fields, error) {
+	f := dependency.Fields{"state": []byte(d.Identity.State)}
+	if d.Result == nil {
+		return f, nil
+	}
+	target, err := json.Marshal(d.Identity.Evidence[0].Binding.Right)
+	if err != nil {
+		return nil, err
+	}
+	f["target"] = target
+	f["value"] = []byte(d.Result.Value)
+	f["complete"] = []byte(strconv.FormatBool(d.Result.Complete))
+	f["proof"] = []byte(d.Proof)
+	return f, nil
+}
+
+func (r *Report) checkWithdrawal(prev *dependency.Graph, alias string, fields dependency.Fields) {
+	proof, ok := prev.Projected(alias, "proof")
+	if !ok {
+		return
+	}
+	oldTarget, _ := prev.Projected(alias, "target")
+	oldValue, _ := prev.Projected(alias, "value")
+	if bytes.Equal(oldTarget, fields["target"]) && bytes.Equal(oldValue, fields["value"]) {
+		return
+	}
+	if r.Withdrawn == nil {
+		r.Withdrawn = make(map[string]string)
+	}
+	r.Withdrawn[alias] = string(proof)
 }

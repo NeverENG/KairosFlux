@@ -61,33 +61,54 @@ func (x *Index) Project(alias string, g Group) (dependency.Projection, error) {
 type Tracker struct {
 	index  *Index
 	graph  *dependency.Graph
-	groups map[string]Group
-	fields map[string]dependency.Fields
+	routes map[Group][]string
 }
 
 func (t *Tracker) Index() *Index            { return t.index }
 func (t *Tracker) Graph() *dependency.Graph { return t.graph }
 
-func (t *Tracker) input(prev *Tracker, r Report) (dependency.Input, error) {
-	t.fields = make(map[string]dependency.Fields, len(t.groups))
-	for alias, g := range t.groups {
-		if _, changed := r.Groups[g]; prev != nil && !changed && !r.CoverageChanged {
-			t.fields[alias] = prev.fields[alias]
+func (x *Index) subscriptions(ctx context.Context, groups map[string]Group) (*Tracker, dependency.Input, error) {
+	t := &Tracker{index: x, routes: make(map[Group][]string)}
+	for alias, g := range groups {
+		t.routes[g] = append(t.routes[g], alias)
+	}
+	values, err := t.project(ctx, nil)
+	if err != nil {
+		return nil, dependency.Input{}, err
+	}
+	p := dependency.Projection{SnapshotID: x.SnapshotID(), Values: values}
+	return t, dependency.Input{Snapshot: x.snapshot, Projections: []dependency.Projection{p}}, nil
+}
+
+// Rebuild all subscriptions on coverage changes, including absent groups.
+// Otherwise visit only touched groups, sharing their proof across aliases.
+func (t *Tracker) project(ctx context.Context, r *Report) (map[string]dependency.Fields, error) {
+	groups := maps.Keys(t.routes)
+	if r != nil && !r.CoverageChanged {
+		groups = maps.Keys(r.Groups)
+	}
+	values := map[string]dependency.Fields{}
+	for g := range groups {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		aliases := t.routes[g]
+		if len(aliases) == 0 {
 			continue
 		}
-		p, err := t.index.Project(alias, g)
+		p, err := t.index.Project(aliases[0], g)
 		if err != nil {
-			return dependency.Input{}, err
+			return nil, err
 		}
-		t.fields[alias] = p.Values[alias]
+		for _, alias := range aliases {
+			values[alias] = p.Values[aliases[0]]
+		}
 	}
-	p := dependency.Projection{SnapshotID: t.index.SnapshotID(), Values: t.fields}
-	return dependency.Input{Snapshot: t.index.snapshot, Projections: []dependency.Projection{p}}, nil
+	return values, nil
 }
 
 func (x *Index) Track(ctx context.Context, groups map[string]Group, rules ...dependency.Rule) (*Tracker, error) {
-	t := &Tracker{index: x, groups: maps.Clone(groups)}
-	in, err := t.input(nil, Report{})
+	t, in, err := x.subscriptions(ctx, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -111,12 +132,13 @@ func (t *Tracker) Refresh(ctx context.Context, s *evidence.Snapshot) (*Tracker, 
 	if err != nil {
 		return nil, Propagation{}, err
 	}
-	next := &Tracker{index: x, groups: t.groups}
-	in, err := next.input(t, r)
+	next := &Tracker{index: x, routes: t.routes}
+	values, err := next.project(ctx, &r)
 	if err != nil {
 		return nil, Propagation{}, err
 	}
-	graph, d, err := t.graph.Refresh(ctx, in)
+	delta := dependency.ProjectionDelta{Before: r.Before, After: r.After, Replace: values}
+	graph, d, err := t.graph.Apply(ctx, s, delta)
 	if err != nil {
 		return nil, Propagation{}, err
 	}
@@ -149,8 +171,7 @@ func RestoreTracker(ctx context.Context, a Reader, r Receipt, def Definition, gr
 	if err != nil {
 		return nil, err
 	}
-	t := &Tracker{index: x, groups: maps.Clone(groups)}
-	in, err := t.input(nil, Report{})
+	t, in, err := x.subscriptions(ctx, groups)
 	if err != nil {
 		return nil, err
 	}

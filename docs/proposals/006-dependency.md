@@ -88,7 +88,30 @@ restored, err := profile.RestoreTracker(ctx, db, receipt, def, groups, rules...)
 if err != nil { return err }
 ```
 
-不使用画像时，直接调用 dependency.Build(ctx, dependency.Input{Snapshot: snap}, rules...)。多个画像或其他计算引擎可以在同一 Input.Projections 中发布同一快照的不同字段集合。每次刷新提供完整投影，省略已有字段表示撤回。投影别名必须唯一。
+不使用画像时，直接调用 dependency.Build(ctx, dependency.Input{Snapshot: snap}, rules...)。多个画像或其他计算引擎可以在同一 Input.Projections 中发布同一快照的不同字段集合。Graph.Refresh 接收完整投影，省略已有字段表示撤回。投影别名必须唯一。
+
+### 只更新变化的别名
+
+当生产者能确定全部变化范围时，使用 [Graph.Apply](../../dependency/patch.go)。例如一条新证据使付款人暂时无法确认，同时另一个投影被删除。
+
+```go
+patch := dependency.ProjectionDelta{
+    Before: graph.SnapshotID(),
+    After:  nextCut.ID(),
+    Replace: map[string]dependency.Fields{
+        "payer": {"state": []byte("pending")},
+        "expired": nil,
+    },
+}
+next, report, err := graph.Apply(ctx, nextCut, patch)
+```
+
+- 省略别名表示沿用原值。列出的别名按整组字段替换，所以上例会撤回 payer 曾经发布的 value、target 和 proof。nil 删除别名，空字段表保留别名，长度为零的字节串仍然表示字段存在。
+- 图校验前后快照 ID，并对底层证据执行通常的快照差分。证据和投影变化汇合到同一传播队列。一次调用中每条受影响的规则最多执行一次。出错时保留旧图，不发布部分结果。
+- 身份变化可以沿用同一事件快照 ID。调用方必须在产生差分的原分支上应用更新。只凭事件快照 ID 无法识别两个持有不同投影的分支。对省略部分是否有效没有把握时，请提供完整投影给 Refresh。
+- 内部按别名分桶，只复制命中的桶并冻结新字段。桶数量由初次绑定规模决定，后续大量新增别名可以通过一次完整刷新重新分桶。保存时仍按扁平字段表生成检查点，布局和进程内散列种子不进入归档。
+- Profile.Tracker 也使用稀疏更新。同一分组的多个别名共用一次证明计算，恢复检查点时从订阅声明重建反向索引。
+- [跨源画像订阅](../../profile/attribution/track.go) 为已佐证对象维护从事件分组到查询别名的反向索引。包括暂无事件的分组，便于识别第一笔补录。事件更新可直接访问相关订阅。角色改版需要重建受影响的归属，覆盖声明变化时要复查全部已绑定对象。
 
 ## 4. 持久化与边界
 

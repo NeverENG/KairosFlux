@@ -42,7 +42,7 @@ const (
 
 type facts struct {
 	snapshot *evidence.Snapshot
-	external map[string]Fields
+	external projections
 	cuts     map[string]evidence.SourceView
 }
 
@@ -63,20 +63,22 @@ func bind(in Input) (facts, error) {
 	if in.Snapshot == nil || in.Snapshot.ID() == "" {
 		return facts{}, ErrInvalid
 	}
-	f := facts{in.Snapshot, map[string]Fields{}, in.Snapshot.Sources()}
+	n := 0
+	for _, p := range in.Projections {
+		n += len(p.Values)
+	}
+	f := facts{in.Snapshot, newProjections(n), in.Snapshot.Sources()}
 	for _, p := range in.Projections {
 		if p.SnapshotID != in.Snapshot.ID() {
 			return facts{}, fmt.Errorf("%w: stale projection", ErrInvalid)
 		}
 		for id, fields := range p.Values {
-			if !valid(id) || f.external[id] != nil {
+			if !valid(id) || f.external.get(id) != nil {
 				return facts{}, ErrInvalid
 			}
-			frozen, err := freeze(fields)
-			if err != nil {
+			if err := f.external.put(id, fields); err != nil {
 				return facts{}, err
 			}
-			f.external[id] = frozen
 		}
 	}
 	return f, nil
@@ -136,7 +138,7 @@ func (v *View) Projected(id, name string) ([]byte, bool) {
 		v.err = ErrInvalid
 	}
 	v.reads[Read{Projected, id, name}] = true
-	return field(v.g.facts.external[id], name)
+	return v.g.Projected(id, name)
 }
 
 // Get may only read earlier rules. Forward references and cycles abort the batch.

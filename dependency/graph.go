@@ -156,7 +156,7 @@ func (q queue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
 func (q *queue) Push(x any)        { *q = append(*q, x.(int)) }
 func (q *queue) Pop() any          { last := len(*q) - 1; i := (*q)[last]; *q = (*q)[:last]; return i }
 
-func (g *Graph) seeds(f facts, emit func(Read)) error {
+func (g *Graph) seeds(f facts, delta *ProjectionDelta, emit func(Read)) error {
 	if g.facts.snapshot != f.snapshot {
 		d, err := g.facts.snapshot.Diff(f.snapshot)
 		if err != nil {
@@ -189,15 +189,26 @@ func (g *Graph) seeds(f facts, emit func(Read)) error {
 			}
 		}
 	}
-	for id, old := range g.facts.external {
-		for _, k := range changed(old, f.external[id]) {
-			emit(Read{Projected, id, k})
+	compareAlias := func(id string) {
+		for _, key := range changed(g.facts.external.get(id), f.external.get(id)) {
+			emit(Read{Projected, id, key})
 		}
 	}
-	for id, fields := range f.external {
-		if g.facts.external[id] == nil {
-			for k := range fields {
-				emit(Read{Projected, id, k})
+	if delta != nil {
+		for id := range delta.Replace {
+			compareAlias(id)
+		}
+		return nil
+	}
+	for _, bucket := range g.facts.external {
+		for id := range bucket {
+			compareAlias(id)
+		}
+	}
+	for _, bucket := range f.external {
+		for id := range bucket {
+			if g.facts.external.get(id) == nil {
+				compareAlias(id)
 			}
 		}
 	}
@@ -215,6 +226,10 @@ func (g *Graph) Refresh(ctx context.Context, in Input) (*Graph, Report, error) {
 	if err != nil {
 		return nil, Report{}, err
 	}
+	return g.propagate(ctx, f, nil)
+}
+
+func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) (*Graph, Report, error) {
 	next := *g
 	next.facts = f
 	var q queue
@@ -228,7 +243,7 @@ func (g *Graph) Refresh(ctx context.Context, in Input) (*Graph, Report, error) {
 			pending[i][r] = true
 		}
 	}
-	if err := g.seeds(f, emit); err != nil {
+	if err := g.seeds(f, delta, emit); err != nil {
 		return nil, Report{}, err
 	}
 	report := Report{Before: g.SnapshotID(), After: next.SnapshotID(), Reused: len(g.nodes)}

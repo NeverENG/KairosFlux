@@ -23,7 +23,7 @@ type checkpoint struct {
 func (g *Graph) signature() checkpoint {
 	// External field names are UTF-8 and values are bytes. encoding/json sorts
 	// map keys, so map iteration order cannot affect the binding.
-	raw, _ := json.Marshal(g.facts.external)
+	raw, _ := json.Marshal(g.facts.external.flat())
 	c := checkpoint{Snapshot: g.SnapshotID(), Projections: temporal.HashPayload(raw)}
 	for _, r := range g.rules {
 		c.Rules = append(c.Rules, signature{r.ID, r.Revision})
