@@ -1177,3 +1177,38 @@ go test -race ./semantic -run '^TestAttributionWithdrawal$' -v
 go test ./semantic -run '^$' -bench '^BenchmarkAttributionRefresh$' -benchtime=512x -count=3 -benchmem
 GOMEMLIMIT=2GiB go test -tags=integration ./semantic -run '^TestAttributionFanout$' -v -count=1 -timeout=120s
 ```
+
+### 01:40 · 单笔事件修订如何只更新受影响的投影（dc96b22）
+
+**改动**。[Dependency.Apply](../../dependency/patch.go) 允许生产者只替换已变更的别名，校验前后快照 ID，将原始证据差分与投影差分合并调度。内存按别名分桶，只有被写入的桶需要复制。原生 Profile 与跨源画像均按事件分组反查订阅，覆盖范围变化仍复核全部已绑定对象，角色修订重新计算相应归属。详见 [KFP 006](../proposals/006-dependency.md)。使用稀疏更新的前提是生产者能确保省略的别名没有变化，并且使用产生差分的原图。事件快照 ID 不能区分同一切片上的不同角色分支。无法确保时应使用完整 Refresh。
+
+**与 bd192a0 直接对照**。原生 Profile，8,192 个分组、8,194 个别名、8,192 条规则，交替补录和撤下一条事件。每版 ABBA 两个进程各 3 × 512 次，共 3,072 次。每次检查答案、重算 1 条、复用 8,191 条。固定内存快照，排除建图与持久化，六组中位数如下。基线只移植基准和夹具。
+
+|指标|bd192a0|dc96b22|
+|---|---:|---:|
+|批次/s|246|31,463|
+|p50 / p95 / p99，µs|3,841 / 4,769.5 / 5,066|12.80 / 122.45 / 193.2|
+|B/op，分配次数/op|5,782,754，49,383|280,734，111|
+|进程峰值 RSS，MB|65.49–65.85|54.56–54.76|
+
+**跨源画像 ABBA**。复用上轮 a89e040 的测试二进制，保持相同的 48 名会员、2 个角色、对象数 1 / 16 / 128，各档每进程 128 次单事件变更。每进程全量校验 5,345,280 个字段，两版共 21,381,120 次，无差异。下表列两轮范围，仅计本地刷新，不含 A2A 取证、比较和启动。峰值 RSS 226.5–227.9 → 172.4–176.4 MB。
+
+|订阅数|批次/s，上轮 → 本轮|p50 µs|p95 µs|p99 µs|
+|---:|---:|---:|---:|---:|
+|96|7,104–10,265 → 27,585–29,905|82.6–116.7 → 22.7–25.7|226.9–331.4 → 99.4–127.1|356.3–517.6 → 282.6–307.5|
+|1,536|1,062–1,146 → 52,598–60,667|794–845 → 14.1–14.3|1,390–1,549 → 23.6–27.6|1,568–1,599 → 70.0–168.5|
+|12,288|85.7–89.7 → 24,607–25,758|10,824–11,101 → 28.2–28.3|13,734–14,509 → 52.6–57.9|14,156–15,440 → 380.6–388.8|
+
+96 订阅位于各进程首档，未单独隔离冷启动，不能据此推出增加订阅能加速。另用上轮三字段分设规则的基准复跑，每组 3 × 512 次。事件刷新由 71.89 降至 14.15 µs/op，104,873 → 30,484 B/op，803 → 128 次分配。角色整批改版由 412.67 降至 402.36 µs/op，改善有限。无变化检查由 467.5 升至 488 ns/op，p99 0.667 → 0.666 µs。后两项是跨轮观察，未交错运行。
+
+**正确性**。128 轮固定种子投影增删改逐轮核对完整刷新结果、调度报告、读集与反向索引，并每 16 轮保存恢复。另测 64 个并发分支、缺失与空值、输入输出隔离、两源数据与投影同轮修订、过期快照、取消、重启和同组多别名。用 bd192a0 生成 0、1、64、65、257、4096、16385 个别名的七份 v1 检查点，逐字节比对并在新版恢复，全部一致。全量 vet、go test、dependency / profile / semantic / skills/selection 的 race 通过。
+
+**下轮优先**。12,288 订阅、128 次 Refresh 的 pprof 累计分配估计从 1,238.59 MB 降至 54.17 MB，仍有 51.17 MB 来自复制整段规则节点数组。本轮该调用栈过短，CPU 采样没有命中，不据此估算 CPU 节省。下一步按页复制受影响的节点，保留规则拓扑顺序、动态改边、并发旧分支和 v1 检查点格式，同时复测密集改版是否退化。
+
+原始结果与脚本在 /tmp/kf-night-1227/patch-run、patch-{old1,old2,final1,final2,bench,prof,all2,fullrace2}.log、patch-mem.txt、patch-compat、group-lat-run、group-lat-*.log。patch-final.test 为跨源画像修改后的二进制，后续普通 Profile 路径改动由 group-lat-final.test 覆盖。
+
+```sh
+go test -race ./dependency -run '^TestProjectionDelta' -count=2
+go test ./profile -run '^$' -bench '^BenchmarkSparseGroupSubscriptions$' -benchtime=512x -count=3 -benchmem
+GOMEMLIMIT=2GiB go test -tags=integration ./semantic -run '^TestAttributionFanout$' -count=1 -v -timeout=120s
+```
