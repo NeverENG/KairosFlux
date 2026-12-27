@@ -9,6 +9,8 @@ import "github.com/ChronoBrew/KairosFlux/config"
 // 出现过偶发失败。它还迫使生产代码写防御性代码：构造时把配置「快照」一份，以避开与测试
 // 中并发改配置形成的数据竞争。参数一旦由调用方传入，这些问题都不复存在。
 type Options struct {
+	// NewCollector optionally creates an isolated observer per compaction.
+	NewCollector func() Collector
 	// Dir 是 SSTable 文件目录。
 	Dir string
 

@@ -216,10 +216,16 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 	// 首个错误并在其后所有 Write 与 Flush 上返回它，而下方 bw.Flush() 的错误是被检查的。
 	bw := bufio.NewWriter(file)
 
+	derived := derivedWriter{path: fullPath + ".derived"}
+	if ss.newCollector != nil {
+		derived.collector = ss.newCollector()
+	}
+	defer derived.abort()
 	count := 0
 	for mi.Next() {
 		k := mi.Key()
 		v := mi.Value()
+		derived.observe(k, v)
 		bi := count / SSTableBlockSize
 		if count%SSTableBlockSize == 0 {
 			blockIdx = append(blockIdx, blockMeta{blockOffset: dataOffset})
@@ -304,6 +310,7 @@ func (ss *SSTable) MergeSSTable(files []*SSTableMeta, targetLevel int) *SSTableM
 		MaxKeyKnown: true,
 	}
 
+	derived.publish()
 	ss.AddMeta(newMeta)
 	compactionBytesWritten.Add(info.Size())
 	slog.Info("SSTable merged", "level", targetLevel, "file", filename, "keys", count, "size", info.Size())

@@ -50,6 +50,7 @@ type blockIndex struct {
 
 // blockExtent 返回第 i 块在文件中的 [start,end) 字节范围。
 type SSTable struct {
+	newCollector func() Collector
 	// dir 是 SSTable 文件目录，构造时从 config 快照一份。构造在主 goroutine 完成，之后
 	// 后台 goroutine（如 LoadSSTableMetaList、Flush、Merge）读 ss.dir 而非全局 config.G，
 	// 避免与（测试中）并发修改全局配置形成数据竞争。
@@ -101,12 +102,13 @@ type fdEntry struct {
 func NewSSTable(opts Options) *SSTable {
 	opts = opts.withDefaults()
 	ss := &SSTable{
-		dir:        opts.Dir,
-		metas:      make([]*SSTableMeta, 0),
-		indexCache: make(map[string]*blockIndex),
-		bloomCache: make(map[string]*PartitionedBloom),
-		fdCache:    make(map[string]*fdEntry),
-		blocks:     newBlockCache(opts.BlockCacheBytes),
+		newCollector: opts.NewCollector,
+		dir:          opts.Dir,
+		metas:        make([]*SSTableMeta, 0),
+		indexCache:   make(map[string]*blockIndex),
+		bloomCache:   make(map[string]*PartitionedBloom),
+		fdCache:      make(map[string]*fdEntry),
+		blocks:       newBlockCache(opts.BlockCacheBytes),
 	}
 	ss.publishMetas()
 	return ss
