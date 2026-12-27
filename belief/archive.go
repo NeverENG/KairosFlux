@@ -12,68 +12,27 @@ import (
 
 const prefix = "kf:belief:v1:"
 
-// Interpret the ledger under open-world semantics. A single observed
-// counterexample survives gaps elsewhere; no amount of missing data proves
-// the proposition. The two minimums are counts, never probabilities.
-func (b *Belief) interpret(ctx context.Context) error {
-	views := b.snapshot.Sources()
-	domain := views[b.rec.Hypothesis.Domain]
-	keys := domain.Keys()
-	if len(keys) != len(b.rec.Trials) {
-		return ErrInvalid
-	}
-	v := Verification{Complete: domain.Complete(), State: Inconclusive}
-	for _, key := range keys {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		t := b.rec.Trials[key]
-		if len(t.Sources) == 0 {
-			return ErrInvalid
-		}
-		for i, name := range t.Sources {
-			source, ok := views[name]
-			if !ok || i > 0 && name <= t.Sources[i-1] {
-				return ErrInvalid
-			}
-			if _, found := source.Lookup(key); !found && t.Verdict != Unknown {
-				return ErrInvalid
-			}
-			v.Complete = v.Complete && source.Complete()
-		}
-		counts := &v.Discovery
-		if ValidationKey(key) {
-			counts = &v.Validation
-		}
-		switch t.Verdict {
-		case Contradicts:
-			counts.Contradicts++
-		case Supports:
-			counts.Supports++
-		case Outside:
-			counts.Outside++
-		case Unknown:
-			counts.Unknown++
-		default:
-			return ErrInvalid
-		}
-	}
-	policy := b.rec.Policy
-	switch {
-	case v.Discovery.Contradicts+v.Validation.Contradicts > 0:
-		v.State = Refuted
-	case v.Complete && v.Discovery.Unknown+v.Validation.Unknown == 0 && v.Discovery.Supports >= policy.MinDiscovery && v.Validation.Supports >= policy.MinValidation:
-		v.State = Supported
-	}
-	b.result = v
-	return nil
+// Every 32nd revision is a full checkpoint. Its parent remains accessible
+// for provenance, but materializing a revision never needs an unbounded walk.
+const checkpointInterval = 32
+
+type frame struct {
+	record
+	Depth   int
+	Removed []string
 }
 
-func (b *Belief) seal(ctx context.Context) (*Belief, error) {
-	if err := b.interpret(ctx); err != nil {
-		return nil, err
+func (b *Belief) seal(ctx context.Context, impact Impact) (*Belief, error) {
+	b.decide()
+	f := frame{record: b.rec, Depth: b.depth}
+	if f.Depth != 0 {
+		f.Removed = impact.Removed
+		f.Trials = make(map[string]trial, len(impact.Checked))
+		for _, key := range impact.Checked {
+			f.Trials[key] = b.rec.Trials[key]
+		}
 	}
-	raw, err := json.Marshal(b.rec)
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return nil, err
 	}
@@ -104,13 +63,9 @@ func Open(ctx context.Context, a evidence.Archive, id string, p Program) (*Belie
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := immutable.Read(a, prefix+id, 1, id)
+	r, depth, err := materialize(ctx, a, id)
 	if err != nil {
 		return nil, err
-	}
-	var r record
-	if json.Unmarshal(raw, &r) != nil || r.Trials == nil || r.Parent != "" && !digest(r.Parent) {
-		return nil, ErrInvalid
 	}
 	s, err := evidence.Open(ctx, a, r.Snapshot)
 	if err != nil {
@@ -120,8 +75,8 @@ func Open(ctx context.Context, a evidence.Archive, id string, p Program) (*Belie
 	if err != nil {
 		return nil, err
 	}
-	b := &Belief{id: id, store: a, snapshot: s, rec: r, program: p, check: check}
-	if err := b.interpret(ctx); err != nil {
+	b := &Belief{depth: depth, id: id, store: a, snapshot: s, rec: r, program: p, check: check}
+	if err := b.recount(ctx); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -141,4 +96,58 @@ func (b *Belief) Previous(ctx context.Context) (*Belief, bool, error) {
 		return nil, false, ErrInvalid
 	}
 	return parent, true, nil
+}
+
+// Read only ledger frames, never historical payloads. The final snapshot
+// supplies the exact source versions for all unchanged verdicts.
+func materialize(ctx context.Context, a evidence.Reader, id string) (record, int, error) {
+	var chain []frame
+	for {
+		if err := ctx.Err(); err != nil {
+			return record{}, 0, err
+		}
+		raw, err := immutable.Read(a, prefix+id, 1, id)
+		if err != nil {
+			return record{}, 0, err
+		}
+		var f frame
+		if json.Unmarshal(raw, &f) != nil || f.Trials == nil || f.Depth < 0 || f.Depth >= checkpointInterval || f.Parent != "" && !digest(f.Parent) {
+			return record{}, 0, ErrInvalid
+		}
+		if len(chain) > 0 {
+			child := chain[len(chain)-1]
+			if child.Depth != f.Depth+1 || child.Policy != f.Policy || child.Hypothesis.ID() != f.Hypothesis.ID() {
+				return record{}, 0, ErrInvalid
+			}
+		}
+		chain = append(chain, f)
+		if f.Depth == 0 {
+			if len(f.Removed) > 0 {
+				return record{}, 0, ErrInvalid
+			}
+			break
+		}
+		if f.Parent == "" {
+			return record{}, 0, ErrInvalid
+		}
+		id = f.Parent
+	}
+	trials := chain[len(chain)-1].Trials
+	for i := len(chain) - 2; i >= 0; i-- {
+		for _, k := range chain[i].Removed {
+			if _, ok := trials[k]; !ok {
+				return record{}, 0, ErrInvalid
+			}
+			if _, alsoAdded := chain[i].Trials[k]; alsoAdded {
+				return record{}, 0, ErrInvalid
+			}
+			delete(trials, k)
+		}
+		for k, t := range chain[i].Trials {
+			trials[k] = t
+		}
+	}
+	r := chain[0].record
+	r.Trials = trials
+	return r, chain[0].Depth, nil
 }

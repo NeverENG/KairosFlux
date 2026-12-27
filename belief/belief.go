@@ -112,6 +112,8 @@ type Belief struct {
 	rec      record
 	id       string
 	result   Verification
+	depth    int
+	used     map[string]int
 }
 
 func (b *Belief) ID() string                 { return b.id }
@@ -198,7 +200,7 @@ func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hyp
 		return nil, err
 	}
 	h.Parameters = slices.Clone(h.Parameters)
-	b := &Belief{store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
+	b := &Belief{used: map[string]int{}, store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
 	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
 	if err != nil {
 		return nil, err
@@ -208,7 +210,7 @@ func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hyp
 			return nil, err
 		}
 	}
-	return b.seal(ctx)
+	return b.seal(ctx, Impact{})
 }
 
 func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) error {
@@ -242,7 +244,11 @@ func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) erro
 	for _, r := range reads {
 		t.Sources = append(t.Sources, r.Source)
 	}
+	if old, ok := b.rec.Trials[key]; ok {
+		b.adjust(key, old, -1)
+	}
 	b.rec.Trials[key] = t
+	b.adjust(key, t, 1)
 	return nil
 }
 
@@ -270,7 +276,8 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 	next.snapshot = s
 	next.rec.Snapshot = s.ID()
 	next.rec.Parent = b.id
-	next.rec.Trials = maps.Clone(b.rec.Trials)
+	next.depth = (b.depth + 1) % checkpointInterval
+	next.used = maps.Clone(b.used)
 	domain := b.rec.Hypothesis.Domain
 	population := s.Sources()[domain]
 	dirty := map[string]bool{}
@@ -289,8 +296,14 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 	if err != nil {
 		return nil, Impact{}, err
 	}
+	cloned := false
 	for _, k := range slices.Sorted(maps.Keys(dirty)) {
+		if dirty[k] && !cloned {
+			next.rec.Trials = maps.Clone(b.rec.Trials)
+			cloned = true
+		}
 		if _, found := population.Lookup(k); !found {
+			next.adjust(k, b.rec.Trials[k], -1)
 			delete(next.rec.Trials, k)
 			r.Removed = append(r.Removed, k)
 		} else if dirty[k] {
@@ -302,7 +315,7 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 			r.Rebound = append(r.Rebound, k)
 		}
 	}
-	updated, err := next.seal(ctx)
+	updated, err := next.seal(ctx, r)
 	if err != nil {
 		return nil, Impact{}, err
 	}
