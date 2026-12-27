@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 )
 
@@ -112,11 +113,20 @@ func (ss *SSTable) ReadFromSSTable(filepath string, key []byte) ([]byte, bool) {
 }
 
 func (ss *SSTable) readPoint(filepath string, key []byte, expectedSize int64) ([]byte, bool, error) {
-	if bloom := ss.getBloom(filepath); bloom != nil && !bloom.MayContain(key) {
-		return nil, false, nil
+	// 对重开的表，首个真实命中只需要块索引。直到第一次范围内
+	// 未命中才解码分区过滤器，避免单个画像读取展开整张表的所有命名空间。
+	load := ss.cachedBloom(filepath)
+	if load != nil {
+		if bloom := load(); bloom != nil && !bloom.MayContain(key) {
+			return nil, false, nil
+		}
 	}
 	if idx := ss.getBlockIndex(filepath); idx != nil {
-		return ss.searchBlock(filepath, key, idx)
+		v, found, err := ss.searchBlock(filepath, key, idx)
+		if err == nil && !found && load == nil {
+			ss.getBloom(filepath)
+		}
+		return v, found, err
 	}
 	// 无索引的老表也必须区分完整记录和损坏的尾部。
 	data, err := os.ReadFile(filepath)
@@ -130,29 +140,30 @@ func (ss *SSTable) readPoint(filepath string, key []byte, expectedSize int64) ([
 	return searchData(data, key)
 }
 
-// writeBloomSection 在块索引之后写入分区布隆过滤器及 trailer，返回构建的
-// 过滤器供调用方在 file.Sync() 之后再写入缓存——避免崩溃时出现「缓存说有
-// 但文件未落盘」的不一致。
-// 文件布局: ...[BlockIndex][BloomBlob][BloomLen(8B)][BloomMagic(4B)][Footer]
-func (ss *SSTable) cacheBloom(fullPath string, pb *PartitionedBloom) {
+// 新发布的表可以直接使用写入时已构建的过滤器。
+func (ss *SSTable) cacheBloom(path string, pb *PartitionedBloom) {
 	ss.bloomMu.Lock()
-	ss.bloomCache[fullPath] = pb
+	ss.bloomCache[path] = func() *PartitionedBloom { return pb }
 	ss.bloomMu.Unlock()
 }
 
-// getBloom 从缓存取布隆过滤器；miss 时从文件加载（老格式返回并缓存 nil）。
-func (ss *SSTable) getBloom(filepath string) *PartitionedBloom {
+func (ss *SSTable) cachedBloom(path string) func() *PartitionedBloom {
 	ss.bloomMu.RLock()
-	pb, ok := ss.bloomCache[filepath]
+	load := ss.bloomCache[path]
 	ss.bloomMu.RUnlock()
-	if ok {
-		return pb
-	}
-	pb = ss.loadBloomFromFile(filepath)
+	return load
+}
+
+// 为同一路径合并并发首读。文件 I/O 在锁外，删除缓存后加载完成也不会重新插入。
+func (ss *SSTable) getBloom(path string) *PartitionedBloom {
 	ss.bloomMu.Lock()
-	ss.bloomCache[filepath] = pb // 可能为 nil(老格式)，缓存避免重复读盘
+	load := ss.bloomCache[path]
+	if load == nil {
+		load = sync.OnceValue(func() *PartitionedBloom { return ss.loadBloomFromFile(path) })
+		ss.bloomCache[path] = load
+	}
 	ss.bloomMu.Unlock()
-	return pb
+	return load()
 }
 
 // loadBloomFromFile 读取紧邻索引 Footer 之前的布隆 trailer 与 blob。
@@ -223,41 +234,59 @@ func (ss *SSTable) loadBlockIndexFromFile(filepath string) *blockIndex {
 	}
 	defer f.Close()
 
-	if _, err := f.Seek(-indexFooterSize, io.SeekEnd); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return nil
 	}
-	var blockCount uint32
-	var indexOffset int64
-	var magic uint32
-	binary.Read(f, binary.BigEndian, &blockCount)
-	binary.Read(f, binary.BigEndian, &indexOffset)
-	binary.Read(f, binary.BigEndian, &magic)
+	return readBlockIndex(f, info.Size())
+}
 
-	if magic != indexFooterMagic || blockCount == 0 || indexOffset <= 0 {
+// readBlockIndex 顺序批读块索引，避免每个块分别读取键长、键和偏移。
+// 文件尾部不可用时保留无索引回退，不能靠猜测的上界裁剪。
+func readBlockIndex(f *os.File, size int64) *blockIndex {
+	end := size - indexFooterSize
+	var footer [indexFooterSize]byte
+	if end <= 0 {
 		return nil
 	}
-
-	if _, err := f.Seek(indexOffset, io.SeekStart); err != nil {
+	if _, err := f.ReadAt(footer[:], end); err != nil {
 		return nil
 	}
-	entries := make([]BlockIndexEntry, blockCount)
-	for i := uint32(0); i < blockCount; i++ {
-		var keyLen uint32
-		if err := binary.Read(f, binary.BigEndian, &keyLen); err != nil {
-			return nil
-		}
-		key := make([]byte, keyLen)
-		if _, err := io.ReadFull(f, key); err != nil {
-			return nil
-		}
-		var offset int64
-		if err := binary.Read(f, binary.BigEndian, &offset); err != nil {
-			return nil
-		}
-		entries[i] = BlockIndexEntry{LastKey: key, BlockOffset: offset}
+	count := binary.BigEndian.Uint32(footer[:4])
+	start := int64(binary.BigEndian.Uint64(footer[4:12]))
+	if binary.BigEndian.Uint32(footer[12:]) != indexFooterMagic || count == 0 || start <= 0 || start > end-12*int64(count) {
+		return nil
 	}
-	// indexOffset 既是块索引起点，也是数据区终点——即最后一块的结束偏移。
-	return &blockIndex{entries: entries, dataEnd: indexOffset}
+	remaining := end - start
+	r := bufio.NewReaderSize(io.NewSectionReader(f, start, remaining), int(min(remaining, 32<<10)))
+	entries := make([]BlockIndexEntry, 0, min(count, 1024))
+	var buf [8]byte
+	for i := uint32(0); i < count; i++ {
+		if _, err := io.ReadFull(r, buf[:4]); err != nil {
+			return nil
+		}
+		n := binary.BigEndian.Uint32(buf[:4])
+		remaining -= 12 + int64(n)
+		if remaining < 12*int64(count-i-1) {
+			return nil
+		}
+		key := make([]byte, n)
+		if _, err := io.ReadFull(r, key); err != nil {
+			return nil
+		}
+		if _, err := io.ReadFull(r, buf[:]); err != nil {
+			return nil
+		}
+		off := int64(binary.BigEndian.Uint64(buf[:]))
+		if off < 0 || off >= start || i == 0 && off != 0 {
+			return nil
+		}
+		if i > 0 && (off <= entries[i-1].BlockOffset || bytes.Compare(entries[i-1].LastKey, key) >= 0) {
+			return nil
+		}
+		entries = append(entries, BlockIndexEntry{LastKey: key, BlockOffset: off})
+	}
+	return &blockIndex{entries: entries, dataEnd: start}
 }
 
 // searchBlock 二分块索引定位目标块，单次 ReadAt 读入整块后在内存中扫描。

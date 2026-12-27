@@ -84,10 +84,9 @@ func TestCompactionBench(t *testing.T) {
 		}
 	}
 
-	// === 模拟重启：LoadSSTableMetaList 把所有文件 Level 归 0（level 未持久化）===
+	// === 模拟重启：从文件名恢复层级===
 	sst2 := NewSSTable(opts)
 	sst2.LoadSSTableMetaList()
-	time.Sleep(150 * time.Millisecond) // 等异步预热 goroutine 落定，避免与后续 compaction 竞争
 	dist2, total2 := levelDistribution(sst2)
 	t.Logf("=== 重启后（LoadSSTableMetaList）===")
 	collapsed := "level 已保留（未塌缩）"

@@ -66,7 +66,7 @@ type SSTable struct {
 	mu         sync.RWMutex
 	indexCache map[string]*blockIndex
 	idxMu      sync.RWMutex
-	bloomCache map[string]*PartitionedBloom // 值为 nil 表示老格式(已确认无布隆)
+	bloomCache map[string]func() *PartitionedBloom // 每个文件共享一次加载，nil 结果表示无可用过滤器
 	bloomMu    sync.RWMutex
 
 	// fdCache 按路径复用的常驻只读文件句柄，避免每次点查都 open/close 一次文件。
@@ -108,7 +108,7 @@ func NewSSTable(opts Options) *SSTable {
 		dir:          opts.Dir,
 		metas:        make([]*SSTableMeta, 0),
 		indexCache:   make(map[string]*blockIndex),
-		bloomCache:   make(map[string]*PartitionedBloom),
+		bloomCache:   make(map[string]func() *PartitionedBloom),
 		fdCache:      make(map[string]*fdEntry),
 		blocks:       newBlockCache(opts.BlockCacheBytes),
 	}
