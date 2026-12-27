@@ -119,6 +119,44 @@ func VersionStorageKeyUpperBound(logical string) string {
 	return VersionStorageKey(logical, math.MaxUint64)
 }
 
+// firstAncestor 找到首个不小于 lower 的前缀长度，要求 lower <= logical。
+func firstAncestor(lower, logical string) int {
+	i := 0
+	for i < len(lower) && lower[i] == logical[i] {
+		i++
+	}
+	if i < len(lower) {
+		i++
+	}
+	return i
+}
+
+// VersionSpan 是物理版本键的闭区间。
+type VersionSpan struct{ Start, End string }
+
+// PendingAncestors 在页内最大逻辑键已经读过后，找出仍可能排在它前面的
+// 版本区间。若另一逻辑键与它在首个差异字节处更小，附加版本后缀也不会
+// 改变顺序，因此只需探测真前缀。过长的计划回退顺序扫描，避免二次空间。
+func PendingAncestors(lower, logical string) ([]VersionSpan, bool) {
+	if lower > logical {
+		return nil, true
+	}
+	var spans []VersionSpan
+	budget := 64 << 10
+	for i := firstAncestor(lower, logical); i < len(logical); i++ {
+		if logical[i] > versionSep[0] {
+			continue
+		}
+		budget -= 2 * (i + len(versionSep) + versionSeqWidth)
+		if budget < 0 {
+			return nil, false
+		}
+		spans = append(spans, VersionSpan{VersionStorageKeyLowerBound(logical[:i]), VersionStorageKeyUpperBound(logical[:i])})
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
+	return spans, true
+}
+
 // VersionPageCeiling 给出逻辑区间 [lower, (logical,seq)] 的物理键上界。
 // 对于小于 logical 的键，只有它的真前缀可能在加上版本后缀后排到后面。
 // 找到最短的这类前缀，用分隔符首字节的后继同时覆盖它和可能倒序的子树。
@@ -127,13 +165,7 @@ func VersionPageCeiling(lower, logical string, seq uint64) string {
 	if lower > logical {
 		return ""
 	}
-	i := 0
-	for i < len(lower) && lower[i] == logical[i] {
-		i++
-	}
-	if i < len(lower) {
-		i++
-	} // 首个差异字节也必须包含，才能达到 lower。
+	i := firstAncestor(lower, logical)
 	for ; i < len(logical); i++ {
 		if logical[i] <= versionSep[0] {
 			return logical[:i] + string(versionSep[0]+1)

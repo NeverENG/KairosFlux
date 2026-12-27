@@ -399,6 +399,11 @@ func (k *KVServer) ScanRawEach(start, end []byte, visit func([]byte, []byte) boo
 	return k.storage.ScanRangeChecked(start, end, visit)
 }
 
+// ScanRawSeek 允许在当前扫描视图内前进到下一个相关键区间。
+func (k *KVServer) ScanRawSeek(start, end []byte, visit func([]byte, []byte) ([]byte, bool)) error {
+	return k.storage.ScanRangeSeek(start, end, visit)
+}
+
 /* Put 直接写入存储（仅用于测试，生产环境应通过 Raft 写入）
 func (k *KVServer) Put(key []byte, value []byte) error {
 	return k.storage.Put(key, value)

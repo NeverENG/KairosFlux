@@ -18,7 +18,19 @@ func FuzzVersionPageCeiling(f *testing.F) {
 		if lastKey := VersionStorageKey(last, seq); lastKey > ceiling {
 			t.Fatalf("last %q > %q", lastKey, ceiling)
 		}
+		spans, planned := PendingAncestors(lower, last)
 		for _, logical := range keys[:2] {
+			if planned && logical < last && VersionStorageKeyUpperBound(logical) > VersionStorageKey(last, seq) {
+				covered := false
+				for _, span := range spans {
+					if span.Start <= VersionStorageKeyLowerBound(logical) && span.End >= VersionStorageKeyUpperBound(logical) {
+						covered = true
+					}
+				}
+				if !covered {
+					t.Fatalf("missing ancestor %q of %q", logical, last)
+				}
+			}
 			if logical < last && VersionStorageKeyUpperBound(logical) > ceiling {
 				t.Fatalf("%q in [%q,%q] exceeds %q", logical, lower, last, ceiling)
 			}

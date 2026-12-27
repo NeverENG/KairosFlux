@@ -45,6 +45,26 @@ func (p auditPage) result() ListWritesResult {
 	return ListWritesResult{Entries: p, BySource: counts}
 }
 
+type rawSeeker interface {
+	rawScanner
+	ScanRawSeek(start, end []byte, visit func([]byte, []byte) ([]byte, bool)) error
+}
+
+// 按物理键序消费尚需验证的祖先区间，允许区间重叠。
+func nextAncestor(spans []temporal.VersionSpan, k []byte) ([]temporal.VersionSpan, []byte, bool) {
+	for len(spans) > 0 {
+		span := spans[0]
+		if string(k) < span.Start {
+			return spans, []byte(span.Start), true
+		}
+		if string(k) < span.End {
+			return spans, nil, true
+		}
+		spans = spans[1:]
+	}
+	return nil, nil, false
+}
+
 // ListWritesPage 按 (LogicalKey,Seq) 升序返回严格晚于 after 的写入。
 // limit=0 表示不限制条数。每页独立固定一个视图，跨页不冻结并发写入。
 // 物理键 p/child:v... 可能先于 p:v...，不能按物理顺序截断再排序。
@@ -106,7 +126,34 @@ func (s *TemporalStore) ListWritesPage(prefix string, tFromNanos, tToNanos int64
 		}
 		return true
 	}
-	if ordered {
+	if seeker, ok := scanner.(rawSeeker); ok && limit > 0 {
+		var spans []temporal.VersionSpan
+		var planned bool
+		err := seeker.ScanRawSeek([]byte(lower), upper, func(k, v []byte) ([]byte, bool) {
+			wasFull := more
+			if !visit(k, v) {
+				return nil, false
+			}
+			if !more {
+				return nil, true
+			}
+			// 首次看到页外命中时，页内所有版本都已读过。堆顶之后只会变小，
+			// 所以只规划一次，未命中或重叠的父键区间都可继续向前推进。
+			if !wasFull {
+				spans, planned = temporal.PendingAncestors(lower, page[0].LogicalKey)
+			}
+			if !planned {
+				return nil, true
+			}
+			var next []byte
+			var keep bool
+			spans, next, keep = nextAncestor(spans, k)
+			return next, keep
+		})
+		if err != nil {
+			return ListWritesResult{}, false, err
+		}
+	} else if ordered {
 		if err := scanner.ScanRawEach([]byte(lower), upper, visit); err != nil {
 			return ListWritesResult{}, false, err
 		}

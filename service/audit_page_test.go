@@ -129,3 +129,54 @@ func TestAuditPageNestedV2(t *testing.T) {
 		cursor = next
 	}
 }
+
+type seekingAuditStore struct {
+	*KVServer
+	visits, skips int
+	whenSkipping  func()
+}
+
+func (s *seekingAuditStore) ScanRawSeek(start, end []byte, visit func([]byte, []byte) ([]byte, bool)) error {
+	return s.KVServer.ScanRawSeek(start, end, func(k, v []byte) ([]byte, bool) {
+		s.visits++
+		next, more := visit(k, v)
+		if len(next) > 0 {
+			s.skips++
+			if s.whenSkipping != nil {
+				s.whenSkipping()
+				s.whenSkipping = nil
+			}
+		}
+		return next, more
+	})
+}
+
+func TestAuditPageSeekParentDuringWithdrawal(t *testing.T) {
+	kv := setupTemporalTest(t)
+	put := func(logical string) {
+		if err := kv.storage.Put([]byte(temporal.VersionStorageKey(logical, 1)), temporal.EncodeVersionValue(1, []byte(logical))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const parent = "profile/0"
+	put(parent)
+	for i := 0; i < 8192; i++ {
+		put(fmt.Sprintf("profile/%05d", i))
+	}
+	kv.storage.Flush()
+	store := &seekingAuditStore{KVServer: kv, whenSkipping: func() {
+		if err := kv.storage.Delete([]byte(temporal.VersionStorageKey(parent, 1))); err != nil {
+			t.Fatal(err)
+		}
+		kv.storage.Flush()
+	}}
+	ts := NewTemporalStore(store)
+	for _, first := range []string{parent, "profile/00000"} {
+		store.visits, store.skips = 0, 0
+		page, more, err := ts.ListWritesPage("profile/", 0, 0, "", nil, 8)
+		if err != nil || !more || len(page.Entries) != 8 || page.Entries[0].LogicalKey != first || store.skips == 0 || store.visits > 16 {
+			t.Fatalf("first=%q visits=%d skips=%d rows=%v err=%v", first, store.visits, store.skips, pageKeys(t, page), err)
+		}
+		t.Logf("first=%q visits=%d skips=%d", first, store.visits, store.skips)
+	}
+}
