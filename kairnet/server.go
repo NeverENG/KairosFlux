@@ -68,7 +68,7 @@ func NewServer() *Server {
 	return NewServerWithConfig(config.G)
 }
 
-// NewServerWithConfig 与 NewServer 同构，只是监听地址/名称来自显式配置——
+// NewServerWithConfig 与 NewServer 同构，监听地址、名称和 v1 分派队列来自显式配置——
 // kairosflux 引擎的 server 模式（service/kairosflux.go 的 Serve）用它构造
 // 可嵌入的网络壳，不依赖进程级 config.G 的监听设置。
 func NewServerWithConfig(cfg *config.GlobalConfig) *Server {
@@ -78,7 +78,7 @@ func NewServerWithConfig(cfg *config.GlobalConfig) *Server {
 		Name:      cfg.Name,
 		Port:      cfg.Port,
 		exitCh:    make(chan os.Signal, 1), // 缓冲 1：signal.Notify 不阻塞、不丢信号
-		MsgHandle: NewMsgHandle(),
+		MsgHandle: dispatch.NewMsgHandleWithConfig(cfg),
 		ConnMgr:   NewConnManager(),
 		done:      make(chan struct{}),
 	}
