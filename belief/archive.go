@@ -76,6 +76,7 @@ func Open(ctx context.Context, a evidence.Archive, id string, p Operator) (*Beli
 		return nil, err
 	}
 	b := &Belief{index: idx, depth: depth, id: id, store: a, snapshot: s, rec: r, program: p, check: check}
+	b.index.wire(nil, b.rec.Trials, Impact{})
 	if err := b.recount(ctx); err != nil {
 		return nil, err
 	}

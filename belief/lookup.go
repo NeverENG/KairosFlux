@@ -41,8 +41,9 @@ type lookup struct {
 	spec     IndexSpec
 	complete bool
 	gaps     int
-	tokens   map[string]string   // target key -> digest; empty digest is a gap
-	buckets  map[string][]string // digest -> sorted target keys
+	tokens   map[string]string          // target key -> digest; empty digest is a gap
+	buckets  map[string][]string        // digest -> sorted target keys
+	readers  map[string]map[string]bool // digest -> probing cases, including misses
 }
 
 func (idx *lookup) exhaustive() bool { return idx.complete && idx.gaps == 0 }
@@ -64,6 +65,10 @@ func (idx *lookup) add(s *evidence.Snapshot, pin evidence.Ref) error {
 	digest := temporal.HashPayload([]byte(token))
 	idx.tokens[pin.Key] = digest
 	keys := idx.buckets[digest]
+	// Preserve backing arrays shared with prior revisions.
+	if idx.readers != nil {
+		keys = slices.Clip(keys)
+	}
 	i, _ := slices.BinarySearch(keys, pin.Key)
 	idx.buckets[digest] = slices.Insert(keys, i, pin.Key)
 	return nil
@@ -121,7 +126,7 @@ type Match struct {
 	Count          int
 }
 
-func (idx *lookup) advance(ctx context.Context, s *evidence.Snapshot, d evidence.Delta, trials map[string]trial, dirty map[string]bool) (*lookup, error) {
+func (idx *lookup) advance(ctx context.Context, s *evidence.Snapshot, d evidence.Delta, dirty map[string]bool) (*lookup, error) {
 	if idx == nil {
 		return nil, nil
 	}
@@ -139,10 +144,6 @@ func (idx *lookup) advance(ctx context.Context, s *evidence.Snapshot, d evidence
 		if !cloned {
 			next.tokens = maps.Clone(idx.tokens)
 			next.buckets = maps.Clone(idx.buckets)
-			// Append to an unchanged bucket must not overwrite a sibling's backing array.
-			for k, v := range next.buckets {
-				next.buckets[k] = slices.Clip(v)
-			}
 			cloned = true
 		}
 		if old, ok := next.tokens[c.Before.Key]; ok {
@@ -169,12 +170,15 @@ func (idx *lookup) advance(ctx context.Context, s *evidence.Snapshot, d evidence
 		}
 	}
 	coverage := idx.exhaustive() != next.exhaustive()
-	if coverage || len(changed) > 0 {
-		for key, t := range trials {
-			if t.Bucket == "" || !coverage && !changed[t.Bucket] {
-				continue
-			}
-			dirty[key] = dirty[key] || coverage || !slices.Equal(idx.buckets[t.Bucket], next.buckets[t.Bucket])
+	if coverage {
+		for bucket := range idx.readers {
+			changed[bucket] = true
+		}
+	}
+	for bucket := range changed {
+		recheck := coverage || !slices.Equal(idx.buckets[bucket], next.buckets[bucket])
+		for key := range idx.readers[bucket] {
+			dirty[key] = dirty[key] || recheck
 		}
 	}
 	return &next, nil
@@ -201,4 +205,55 @@ func (b *Belief) NovelMatches() int {
 		}
 	}
 	return n
+}
+
+// wire derives the inverse index from the verified case ledger. Buckets are
+// copied only when a subject changes its probe, not on target-only edits.
+func (idx *lookup) wire(before, after map[string]trial, r Impact) {
+	if idx == nil {
+		return
+	}
+	if idx.readers == nil {
+		idx.readers = map[string]map[string]bool{}
+		for key, t := range after {
+			if t.Bucket == "" {
+				continue
+			}
+			if idx.readers[t.Bucket] == nil {
+				idx.readers[t.Bucket] = map[string]bool{}
+			}
+			idx.readers[t.Bucket][key] = true
+		}
+		return
+	}
+	copied := map[string]bool{}
+	edit := func(bucket string) map[string]bool {
+		if !copied[bucket] {
+			if len(copied) == 0 {
+				idx.readers = maps.Clone(idx.readers)
+			}
+			idx.readers[bucket] = maps.Clone(idx.readers[bucket])
+			copied[bucket] = true
+		}
+		if idx.readers[bucket] == nil {
+			idx.readers[bucket] = map[string]bool{}
+		}
+		return idx.readers[bucket]
+	}
+	for _, key := range slices.Concat(r.Checked, r.Removed) {
+		a, b := before[key].Bucket, after[key].Bucket
+		if a == b {
+			continue
+		}
+		if a != "" {
+			users := edit(a)
+			delete(users, key)
+			if len(users) == 0 {
+				delete(idx.readers, a)
+			}
+		}
+		if b != "" {
+			edit(b)[key] = true
+		}
+	}
 }

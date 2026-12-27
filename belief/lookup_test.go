@@ -68,7 +68,7 @@ func TestUnalignedLookupAgainstReplay(t *testing.T) {
 			t.Fatal(turn, err)
 		}
 		for _, got := range []*Belief{next, restored} {
-			if got.result != full.result || !reflect.DeepEqual(got.rec.Trials, full.rec.Trials) || got.Receipt().Proof != full.Receipt().Proof {
+			if !reflect.DeepEqual(got.index.readers, full.index.readers) || got.result != full.result || !reflect.DeepEqual(got.rec.Trials, full.rec.Trials) || got.Receipt().Proof != full.Receipt().Proof {
 				t.Fatal(turn, got.result, full.result)
 			}
 			for key := range f.orders {

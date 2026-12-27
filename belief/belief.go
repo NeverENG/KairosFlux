@@ -233,6 +233,7 @@ func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hyp
 			return nil, err
 		}
 	}
+	b.index.wire(nil, b.rec.Trials, Impact{})
 	return b.seal(ctx, Impact{})
 }
 
@@ -319,7 +320,7 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 		}
 		dirty[pin.Key] = dirty[pin.Key] || change.Before.PayloadHash != change.After.PayloadHash
 	}
-	next.index, err = b.index.advance(ctx, s, d, b.rec.Trials, dirty)
+	next.index, err = b.index.advance(ctx, s, d, dirty)
 	if err != nil {
 		return nil, Impact{}, err
 	}
@@ -346,6 +347,7 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 			r.Rebound = append(r.Rebound, k)
 		}
 	}
+	next.index.wire(b.rec.Trials, next.rec.Trials, r)
 	updated, err := next.seal(ctx, r)
 	if err != nil {
 		return nil, Impact{}, err
