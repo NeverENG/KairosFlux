@@ -8,27 +8,16 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/ChronoBrew/KairosFlux/internal/temporal"
+	"github.com/ChronoBrew/KairosFlux/evidence"
 )
 
-// Version is the same record returned by kairosflux.Engine.GetVersion.
-type Version = temporal.Version
+// Reader and Ref share the exact-revision contract with evidence snapshots.
+type Version = evidence.Version
+type Reader = evidence.Reader
+type Ref = evidence.Ref
 
-// Reader needs exact point reads only. *kairosflux.Engine implements it.
-type Reader interface {
-	GetVersion(logical string, seq uint64) (Version, bool, error)
-}
-
-// Ref pins one event revision. A logical key identifies one event, not an entity.
-type Ref struct {
-	Key         string
-	Seq         uint64
-	PayloadHash string
-}
-
-// Pin binds a successful versioned write to the bytes supplied by the caller.
 func Pin(key string, seq uint64, payload []byte) Ref {
-	return Ref{Key: key, Seq: seq, PayloadHash: temporal.HashPayload(payload)}
+	return evidence.Pin(key, seq, payload)
 }
 
 // Group is a directed pair of opaque, source-qualified entity addresses.
@@ -87,14 +76,14 @@ type Plan struct {
 // Load resolves each pin once. Fail closed on duplicate event identities,
 // ambiguous order, wrong group, or stale evidence. Never substitute latest.
 func Load(reader Reader, def Definition, in Input) (*Plan, error) {
-	if reader == nil || def.Revision == "" || def.Decode == nil || len(def.Steps) == 0 || len(def.Steps) > MaxSteps || slices.Contains(def.Steps, "") || in.Group.Subject == "" || in.From >= in.Until {
+	if reader == nil || !def.valid() || in.Group.Subject == "" || in.From >= in.Until {
 		return nil, ErrInvalidInput
 	}
 	p := &Plan{revision: def.Revision, steps: slices.Clone(def.Steps), input: in, rows: make([]observation, len(in.Refs))}
 	p.input.Refs = nil
 	seen := make(map[string]bool, len(in.Refs))
 	for i, r := range in.Refs {
-		if r.Key == "" || r.Seq == 0 || r.PayloadHash == "" || seen[r.Key] {
+		if r.Source != "" || r.Key == "" || r.Seq == 0 || r.PayloadHash == "" || seen[r.Key] {
 			return nil, fmt.Errorf("%w: pin %d", ErrInvalidInput, i)
 		}
 		seen[r.Key] = true
@@ -114,6 +103,10 @@ func Load(reader Reader, def Definition, in Input) (*Plan, error) {
 		}
 		p.rows[i] = observation{e, r}
 	}
+	return p.ordered()
+}
+
+func (p *Plan) ordered() (*Plan, error) {
 	slices.SortFunc(p.rows, func(a, b observation) int {
 		if c := cmp.Compare(a.event.At, b.event.At); c != 0 {
 			return c
@@ -138,4 +131,8 @@ func (p *Plan) Input() Input {
 		in.Refs[i] = row.ref
 	}
 	return in
+}
+
+func (def Definition) valid() bool {
+	return !(def.Revision == "" || def.Decode == nil || len(def.Steps) == 0 || len(def.Steps) > MaxSteps || slices.Contains(def.Steps, ""))
 }
