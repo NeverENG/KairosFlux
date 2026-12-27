@@ -68,3 +68,31 @@ func TestMergeCannotResurrectConcurrentFlush(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomaticProjectionCompaction(t *testing.T) {
+	opts := Options{Dir: t.TempDir(), Projection: wordIndex(), MaxMemTableSize: 1, MaxCompactionSize: 2}
+	db := NewEngine(opts)
+	defer db.Close()
+	wait := func(level int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for len(db.sst.LevelFiles(level)) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("no L%d", level)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for generation, word := range []string{"old", "fresh"} {
+		for _, k := range []string{"x", "y"} {
+			if err := db.Put([]byte(k), []byte(word)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait(generation)
+	}
+	rows, stats, err := db.LookupTerms(context.Background(), "words/1", "fresh")
+	if err != nil || len(rows) != 2 || stats.FallbackBlocks != 0 {
+		t.Fatal(err, rows, stats)
+	}
+}

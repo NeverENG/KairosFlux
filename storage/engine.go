@@ -52,7 +52,9 @@ type Engine struct {
 	// fileMu 串行化一切「删除 SSTable 文件」的动作：compaction 与保留期回收。
 	// 二者若交错，compaction 正在读的源文件可能被回收删除——POSIX 下已打开的 fd 仍可读，
 	// 于是那批已回收的数据会被写进合并输出文件，即「已回收的数据复活」。
-	fileMu sync.Mutex
+	fileMu  sync.Mutex
+	flushMu sync.Mutex
+	workers sync.WaitGroup
 }
 
 // SkipNode 跳表节点
@@ -74,8 +76,8 @@ func NewEngine(opts Options) *Engine {
 	// 注册未 flush 字节数仪表，供周期性指标快照实时读取。
 	metrics.SetMemTableGauges(mt.InflightBytes, opts.MaxInflightBytes)
 
-	go mt.FlushWorker()
-	go mt.ListenCompactCh()
+	mt.workers.Go(mt.FlushWorker)
+	mt.workers.Go(mt.ListenCompactCh)
 
 	// 元信息扫描必须同步完成：引擎在知道磁盘上有哪些 SSTable 之前不能对外服务。
 	// 此前它是 goroutine，且 LoadSSTableMetaList 会整体替换 metas，于是与并发的 AddMeta
@@ -351,6 +353,7 @@ func (m *Engine) Delete(key []byte) error {
 // delete 从跳表中删除节点，返回是否成功删除
 func (m *Engine) Close() error {
 	close(m.stopCh)
+	m.workers.Wait()
 	return nil
 }
 
@@ -368,6 +371,8 @@ func (m *Engine) StartFlush() {
 //  3. 释放锁，在锁外将 dirty 数据写入 SSTable
 //  4. flush 完成后将 dirty 置 nil
 func (m *Engine) Flush() {
+	m.flushMu.Lock()
+	defer m.flushMu.Unlock()
 	// 步骤 1-2: 持锁进行交换（快速操作）
 	m.mu.Lock()
 	// dirty 非 nil 说明上一次 flush 失败遗留，本次直接重试它，不再交换（避免覆盖丢数据）
@@ -406,6 +411,7 @@ func (m *Engine) FlushWorker() {
 		select {
 		case <-m.flushCh:
 			m.Flush()
+			m.requestCompaction()
 		case <-m.stopCh:
 			return
 		}
@@ -472,14 +478,17 @@ func (m *Engine) FlushToSSTable(entries []LogEntry) error {
 		return fmt.Errorf("storage: flush snapshot to sstable: %w", err)
 	}
 
-	// 触发 Compaction 检查
+	m.requestCompaction()
+
+	slog.Info("FlushToSSTable completed", "entries", len(sorted))
+	return nil
+}
+
+func (m *Engine) requestCompaction() {
 	select {
 	case m.compactCh <- struct{}{}:
 	default:
 	}
-
-	slog.Info("FlushToSSTable completed", "entries", len(sorted))
-	return nil
 }
 
 func (m *Engine) ListenCompactCh() {
