@@ -593,23 +593,37 @@ func (m *Engine) ListenCompactCh() {
 	for {
 		select {
 		case <-m.compactCh:
-			m.CompactSSTable(0)
+			m.compact(0, true)
 		case <-m.stopCh:
 			return
 		}
 	}
 }
 
+// CompactSSTable explicitly merges the full eligible run at each level.
 func (m *Engine) CompactSSTable(startLevel int) {
+	m.compact(startLevel, false)
+}
+
+// A flush signal is one unit of background work per level. A reopened
+// database can contain hundreds of bulk-loaded L0 files. Do not let a
+// single new write pin and rewrite all of them, or start a cascade on close.
+func (m *Engine) compact(startLevel int, background bool) {
 	m.fileMu.Lock()
 	defer m.fileMu.Unlock()
 
 	maxLevel := 10
 
 	for level := startLevel; level < maxLevel; level++ {
-		files := m.sst.LevelFiles(level)
-
-		if len(files) < m.maxCompaction {
+		if background {
+			select {
+			case <-m.stopCh:
+				return
+			default:
+			}
+		}
+		files := compactionRun(m.sst.Metas(), level, m.maxCompaction, background)
+		if len(files) == 0 {
 			continue
 		}
 

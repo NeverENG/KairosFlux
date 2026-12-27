@@ -18,7 +18,8 @@ type Options struct {
 	// MaxMemTableSize 是 active 表的条目数阈值，超过即触发 flush。
 	MaxMemTableSize int
 
-	// MaxCompactionSize 是单层文件数阈值，达到即触发该层 compaction。
+	// MaxCompactionSize 是相邻同层文件的合并阈值。后台每次每层选取最旧的
+	// 一组（最少两张表），显式 CompactSSTable 会处理整段连续文件。
 	MaxCompactionSize int
 
 	// MaxInflightBytes 是未 flush 数据（active + 正在 flush 的 dirty）的字节预算，
