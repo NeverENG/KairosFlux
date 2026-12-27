@@ -8,6 +8,8 @@
 
 [证据与快照 KFP 004](docs/proposals/004-evidence-snapshots.md) · 跨源封存、离线回放、证明失效与区间摘要复用。
 
+[持久化区间摘要 KFP 005](docs/proposals/005-persistent-summary.md) · 有序转移、SST 合并与重启恢复。
+
 **KairosFlux 是 QuantScore 研究员 Agent 与 QuantBrew 量化内核的时序数据和研究记忆层。** 它在本地持久化行情、版本化研究记录与回测证据，让研究过程可以按时点回看、按来源核对，而不是只存在 Agent 的聊天上下文里。默认形态是单机 Go 数据库（WAL + LSM）；分布式路径可选。
 
 | 系统 | 边界 |

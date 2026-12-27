@@ -8,6 +8,8 @@
 
 [Evidence and snapshot revisions (Chinese)](docs/proposals/004-evidence-snapshots.md) · Cross-source cuts, offline replay, proof invalidation and summary reuse.
 
+[Persistent summaries (Chinese)](docs/proposals/005-persistent-summary.md) · Ordered transitions, verified compaction results and restart recovery.
+
 **KairosFlux is the time-series and research-memory layer for the QuantScore researcher agent and the QuantBrew quantitative engine.** It durably stores market data, versioned research records, and backtest evidence so a researcher can inspect what was known at a past point in time, with attributable writes instead of memory living only in an agent chat. The default is a standalone Go database (WAL + LSM); distributed paths are optional.
 
 | System | Responsibility |
