@@ -90,3 +90,45 @@ Flush 可为已排序的业务区间生成可丢弃摘要。Compaction 先按物
 - 精确点读与全历史扫描在不同版本深度上比较分配量和耗时；覆盖重启、后写回填、损坏和缺失。单机微基准不能代替 p99 和真实冷盘测量。
 - 引入物理缓存前再测迟到修订、窗口热点、内存上限、写放大、恢复时长、摘要命中率及写入 p99。在无 Compaction 时也必须得到完全相同的答案。
 - 只有发现新候选、独立验证、发布、撤回及消费者停用全部闭环后，才能声称具有自主数据理解能力。本次实验只验证可计算和可解释两项。
+
+## 当前可以运行的部分
+
+[Go 入口](../../kairosflux.go) 提供 `GetVersion(logical, seq)`。与 GetAsOf 并列，两者分别回答“当初引用哪一版”和“按当前可读历史，截止该时点哪一版可见”。前者绕开版本区间扫描，返回独立的负载副本。现有 SST 点读并不总能区分文件读错和键缺失，故上层取证将两者都视为无法完成，不允许推断 false。M0 历史记录没有持久化负载摘要，需要外部固定引用才能对照。
+
+[profile.Load](../../profile/plan.go) 是实验 API。调用方在写入成功后用 `profile.Pin(key, seq, payload)` 固定事件，或在读到已核实版本时保留对应 Ref。传入纯解码函数将源负载映射为 Event，不能依赖当前时间或可变码表。每个事件只占一个逻辑键。缺失动作以 `Unknown: true` 和空 Kind 表示。同业务时刻必须由源提供能确定先后的 Order，否则拒绝求值。当前全量载入一个组，内存与事件数线性相关，尚无跨源快照服务。调用方应限制窗口和并发量。
+
+以下函数在同一计划内合并两段摘要，任一错误都直接返回。实际引擎的完整例子见 [重启与修订测试](../../profile/engine_test.go)。
+
+```go
+func evaluate(db profile.Reader, def profile.Definition, in profile.Input) (profile.Result, error) {
+    plan, err := profile.Load(db, def, in)
+    if err != nil { return profile.Result{}, err }
+    n := len(in.Refs)
+    left, err := plan.Summarize(0, n/2)
+    if err != nil { return profile.Result{}, err }
+    right, err := plan.Summarize(n/2, n)
+    if err != nil { return profile.Result{}, err }
+    all, err := left.Then(right)
+    if err != nil { return profile.Result{}, err }
+    return all.Result()
+}
+```
+
+单次读取直接用 `plan.Replay()`。上例用来演示可组合路径。区间按业务顺序排列，不能直接使用加载前的数组下标来指代某个事件。审计时保留 `plan.Input()`、定义及其解码版本；只持有 Result 不能独立验证否定结论。Result.Certain 是真实匹配的前缀。Possible 中 Assumed 为真的项表示需要核实的动作，不能当作已知事实。
+
+```sh
+go test ./profile -count=1
+go test . ./service -run '^TestGetVersion' -count=1
+go test . ./profile -run '^$' -bench 'Benchmark(VersionRead|Profile)$' -benchmem
+```
+
+本机 Apple M5 Pro、darwin/arm64、Go 1.26.12 的一次微基准，均为热数据，未测冷盘和尾延迟。
+
+| 场景 | 本次观察 | 解读 |
+| --- | ---: | --- |
+| 256 个版本中点读第 128 版 | 209 ns，232 B 分配 | 列出全部版本再选需要 42,889 ns 和 183,595 B；两者交付的数据量不同 |
+| 4,096 个已加载事件，直接回放 | 12.82 µs | V、S 之后全是无关事件，需要读到窗口末尾 |
+| 从头构建全区间摘要 | 24.09 µs | 多个入口状态带来额外计算，单次查询优先回放 |
+| 合并两个已建摘要并解释 | 0.25 µs | 只测组合与生成见证的成本，未计入加载和摘要构建 |
+
+下一个可证伪实验是同一窗口反复被查询且只有少量迟到修订时，能否安全复用未变化的区间。先记录真实工作负载下节省的解码量和额外写入量，再决定是否进入 SST 存储格式。当前实现没有自动维护 Relation、执行模型发现、发布共享定义或在后台 Compaction 时生成摘要。
