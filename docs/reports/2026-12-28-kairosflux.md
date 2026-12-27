@@ -196,3 +196,16 @@ go test -race ./storage -run 'TestCursor(ConcurrentPublication|ResultLifetime)' 
 独立回环 HTTP 测试验证超限时无新快照、旧快照仍可打开，撤回后再刷新能正确产生差异。当前 HTTP 客户端仍收到通用 500，后续需要区分选择范围过大、短暂过载和内部失败。行数限制也无法约束前置候选、指针映射及排序的内存峰值。通过三轮定向竞态、全量测试和 vet。
 
 复现用 `go test ./skills/selection -run '^$' -bench '^BenchmarkOversizedRefresh$' -benchtime=300x -benchmem -timeout=2m`。原始日志在本机 `/tmp/kf-night-1227/rowlimit-*.log`。
+
+## 19:15 · Agent 能区分选择过宽、临时过载与内部失败
+
+上一轮的本地行数保护通过 HTTP 会退化成 500。额外发现客户端直接关闭未读错误体，导致 300 次串行拒绝新建了 300 条连接。`533f94a` 增加 [KairosFlux 错误约定](../proposals/012-semantic-index.md#6-a2a-刷新)，只有收到匹配的 422 结构化错误才会让 Refresh 返回 ErrTooManyRows。429 仍表示可稍后重试的过载。其他来源的 422、错误媒体类型、损坏或过大响应均不会被误判。客户端有界读取小型错误体，允许连接复用。
+
+`96dd791` 与新版本使用同一基准文件，回环 HTTP/1.1 单客户端重复刷新。512 条均匹配，上限 8，服务端逐次确认超限且未生成回执。旧、新、新、旧，每轮 1,500 次。6,000 次均按预期拒绝，无意外成功。通过 httptrace 统计实际使用的新连接。
+
+| 版本 | 每轮新连接 | 拒绝次数/秒 | p50 μs | p95 μs | p99 μs | B/次 | 分配次数/次 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 旧 | 1,500 | 4,250 | 204.3–204.8 | 355.4–391.6 | 661.8–663.1 | 27,110–27,432 | 230 |
+| 新 | 1 | 9,417 | 88.4–88.8 | 190.5–212.0 | 241.2–286.1 | 15,487–15,562 | 192 |
+
+进程峰值 RSS 22.6–22.8 → 21.9–22.4 MiB。仅覆盖稳定超限请求，不能外推至成功刷新、HTTP/2 或跨机负载。通过三轮 A2A 和技能竞态测试、全量测试及 vet。复现用 `go test ./skills/selection -run '^$' -bench '^BenchmarkOversizedRefresh$/http' -benchtime=1500x -benchmem -timeout=2m`。日志位于本机 `/tmp/kf-night-1227/reject-*.log`。
