@@ -77,7 +77,7 @@ func Restore(ctx context.Context, a evidence.Reader, id string, b Bindings, rule
 	if _, err := hex.DecodeString(id); err != nil {
 		return nil, profile.ErrInvalidInput
 	}
-	raw, err := immutable.Read(a, prefix+id, 1, id)
+	raw, err := immutable.ReadView(a, prefix+id, 1, id)
 	if err != nil {
 		return nil, err
 	}

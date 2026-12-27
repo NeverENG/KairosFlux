@@ -64,7 +64,7 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 	if err != nil {
 		return Ontology{}, err
 	}
-	raw, err := immutable.Read(a, ontologyPrefix+id, 1, id)
+	raw, err := immutable.ReadView(a, ontologyPrefix+id, 1, id)
 	if err != nil {
 		return Ontology{}, err
 	}

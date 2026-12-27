@@ -102,7 +102,7 @@ func Restore(ctx context.Context, a evidence.Reader, id string, in Input, rules 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := immutable.Read(a, prefix+id, 1, id)
+	raw, err := immutable.ReadView(a, prefix+id, 1, id)
 	if err != nil {
 		return nil, err
 	}

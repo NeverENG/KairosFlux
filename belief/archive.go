@@ -117,7 +117,7 @@ func materialize(ctx context.Context, a evidence.Reader, id string) (record, int
 		if err := ctx.Err(); err != nil {
 			return record{}, 0, err
 		}
-		raw, err := immutable.Read(a, prefix+id, 1, id)
+		raw, err := immutable.ReadView(a, prefix+id, 1, id)
 		if err != nil {
 			return record{}, 0, err
 		}

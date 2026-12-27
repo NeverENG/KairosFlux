@@ -52,7 +52,7 @@ func (m Model) Open(ctx context.Context, a evidence.Archive, id string) (Study, 
 	if err := ctx.Err(); err != nil {
 		return Study{}, err
 	}
-	data, err := immutable.Read(a, prefix+id, 1, id)
+	data, err := immutable.ReadView(a, prefix+id, 1, id)
 	if err != nil {
 		return Study{}, err
 	}

@@ -22,7 +22,18 @@ type Archive interface {
 	PutVersionedIf(string, uint64, []byte, int64, string, uint32) (uint64, bool, error)
 }
 
+// Read returns a private copy for consumers retaining bytes across reads.
 func Read(reader Reader, key string, seq uint64, hash string) ([]byte, error) {
+	data, err := ReadView(reader, key, seq, hash)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(data), nil
+}
+
+// ReadView verifies the same binding as Read but borrows the payload for
+// immediate, read-only decoding. Do not keep it across another reader call.
+func ReadView(reader Reader, key string, seq uint64, hash string) ([]byte, error) {
 	v, ok, err := reader.GetVersion(key, seq)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEvidence, err)
@@ -30,7 +41,7 @@ func Read(reader Reader, key string, seq uint64, hash string) ([]byte, error) {
 	if !ok || v.LogicalKey != key || v.Seq != seq || v.PayloadHash() != hash || v.PersistedHash != "" && v.PersistedHash != hash {
 		return nil, ErrEvidence
 	}
-	return bytes.Clone(v.Payload), nil
+	return v.Payload[:len(v.Payload):len(v.Payload)], nil
 }
 
 func Put(a Archive, key, hash string, data []byte, source string) error {
@@ -44,6 +55,6 @@ func Put(a Archive, key, hash string, data []byte, source string) error {
 	if created {
 		return nil
 	}
-	_, err = Read(a, key, 1, hash)
+	_, err = ReadView(a, key, 1, hash)
 	return err
 }

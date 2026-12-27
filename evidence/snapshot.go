@@ -265,7 +265,7 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := immutable.Read(a, root+id, 1, id)
+	raw, err := immutable.ReadView(a, root+id, 1, id)
 	if err != nil {
 		return nil, err
 	}

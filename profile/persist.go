@@ -161,7 +161,7 @@ func Restore(ctx context.Context, a Reader, id string, s *evidence.Snapshot, def
 	if err := ctx.Err(); err != nil {
 		return nil, stats, err
 	}
-	raw, err := immutable.Read(a, checkpointPrefix+id, 1, id)
+	raw, err := immutable.ReadView(a, checkpointPrefix+id, 1, id)
 	if err != nil {
 		return nil, stats, err
 	}

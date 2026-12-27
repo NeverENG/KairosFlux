@@ -93,7 +93,7 @@ func load(a Store, kind, id string, obj any) error {
 	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
 		return ErrInvalid
 	}
-	raw, err := immutable.Read(a, prefix+kind+":"+id, 1, id)
+	raw, err := immutable.ReadView(a, prefix+kind+":"+id, 1, id)
 	if err != nil {
 		return err
 	}
