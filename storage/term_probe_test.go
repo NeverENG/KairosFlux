@@ -325,3 +325,26 @@ func TestCursorResultLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTermVerificationIsPerRow(t *testing.T) {
+	p := wordIndex()
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p})
+	defer db.Close()
+	for i, value := range []string{"a a", "b b", "b a a", "b", "a b", "a a a"} {
+		key := []byte{byte('0' + i)}
+		if err := db.Put(key, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		// Force every row through exact verification, including false positives.
+		db.mu.Lock()
+		db.active.record(key, signature{^uint64(0), ^uint64(0)})
+		db.mu.Unlock()
+	}
+	for range 2 {
+		rows, stats, err := db.LookupTerms(t.Context(), p.Revision, "a", "b", "a")
+		if err != nil || stats.RowsChecked != 6 || len(rows) != 2 || string(rows[0].Key) != "2" || string(rows[1].Key) != "4" {
+			t.Fatal(rows, stats, err)
+		}
+		db.Flush()
+	}
+}

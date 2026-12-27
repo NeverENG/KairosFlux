@@ -61,10 +61,8 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 	if err := ctx.Err(); err != nil {
 		return nil, p.stats, err
 	}
-	wanted := map[string]bool{}
 	for _, t := range terms {
 		p.want.add(t)
-		wanted[t] = true
 	}
 	tables, mem, err := p.pin(ctx, m)
 	defer func() {
@@ -121,30 +119,9 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 			}
 		}
 	}
-	var out []LogEntry
-	for _, k := range slices.Sorted(maps.Keys(p.hits)) {
-		if err := ctx.Err(); err != nil {
-			return nil, p.stats, err
-		}
-		v := p.hits[k]
-		if project.Visible != nil {
-			visible, err := project.Visible([]byte(k), v, p.anchors[project.Anchor([]byte(k))])
-			if err != nil {
-				return nil, p.stats, err
-			}
-			if !visible {
-				p.stats.HiddenRows++
-				continue
-			}
-		}
-		p.stats.RowsChecked++
-		remaining := maps.Clone(wanted)
-		if err := project.Terms([]byte(k), v, func(t string) { delete(remaining, t) }); err != nil {
-			return nil, p.stats, err
-		}
-		if len(remaining) == 0 {
-			out = append(out, LogEntry{Key: []byte(k), Value: bytes.Clone(v)})
-		}
+	out, err := p.verify(ctx, terms)
+	if err != nil {
+		return nil, p.stats, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, p.stats, err
@@ -155,6 +132,67 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, revision stri
 		*prev = next
 	}
 	return out, p.stats, nil
+}
+
+func (p *probe) verify(ctx context.Context, terms []string) ([]LogEntry, error) {
+	if len(p.hits) == 0 {
+		return nil, nil
+	}
+	lastSeen := map[string]int{}
+	for _, term := range terms {
+		lastSeen[term] = 0
+	}
+	keys := make([]string, 0, len(p.hits))
+	for k := range p.hits {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	// Stamp each requested term once per verified row. A signature hit
+	// never counts as proof, even when all its bits are set.
+	var row, matched int
+	emit := func(term string) {
+		if seen, ok := lastSeen[term]; ok && seen != row {
+			lastSeen[term] = row
+			matched++
+		}
+	}
+	accepted := keys[:0]
+	for _, k := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		v := p.hits[k]
+		if p.project.Visible != nil {
+			visible, err := p.project.Visible([]byte(k), v, p.anchors[p.project.Anchor([]byte(k))])
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				p.stats.HiddenRows++
+				continue
+			}
+		}
+		p.stats.RowsChecked++
+		row, matched = p.stats.RowsChecked, 0
+		if err := p.project.Terms([]byte(k), v, emit); err != nil {
+			return nil, err
+		}
+		if matched == len(lastSeen) {
+			accepted = append(accepted, k)
+		}
+	}
+	// Allocate output for visible matches only, not historical revisions.
+	if len(accepted) == 0 {
+		return nil, nil
+	}
+	out := make([]LogEntry, len(accepted))
+	for i, k := range accepted {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out[i] = LogEntry{Key: []byte(k), Value: bytes.Clone(p.hits[k])}
+	}
+	return out, nil
 }
 
 // Capture memory and metadata together. File retirement is excluded only

@@ -109,3 +109,29 @@ func TestTermMemoryOverlayOrder(t *testing.T) {
 	db.Flush()
 	check("")
 }
+
+// A history can have many matching revisions but only one visible head.
+func BenchmarkTermHistory(b *testing.B) {
+	const revisions = 32768
+	p := wordIndex()
+	p.Anchor = func([]byte) string { return "head" }
+	p.Visible = func(k, v, head []byte) (bool, error) { return string(k) == string(head), nil }
+	db := NewEngine(Options{Dir: b.TempDir(), Projection: p, MaxMemTableSize: revisions + 1})
+	defer db.Close()
+	for i := range revisions {
+		if err := db.Put([]byte(fmt.Sprintf("v%05d", i)), []byte("shared")); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := db.Put([]byte("head"), []byte("v32767")); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		rows, stats, err := db.LookupTerms(b.Context(), p.Revision, "shared")
+		if err != nil || len(rows) != 1 || string(rows[0].Key) != "v32767" || stats.HiddenRows != revisions-1 || stats.RowsChecked != 1 {
+			b.Fatal(err, len(rows), stats)
+		}
+	}
+}
