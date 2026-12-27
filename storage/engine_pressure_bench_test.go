@@ -12,13 +12,23 @@ import (
 // Run with -benchtime=1x. The timer covers admission through MemTable
 // publication, including background work, but excludes final drain and audit.
 func BenchmarkProjectedPressure(b *testing.B) {
+	benchmarkProjectedWrites(b, 128<<10)
+}
+
+// Keep the same projected data and verification, but defer the only
+// flush until after the timer. This separates CPU cost from credit stalls.
+func BenchmarkProjectedInMemory(b *testing.B) {
+	benchmarkProjectedWrites(b, 32<<20)
+}
+
+func benchmarkProjectedWrites(b *testing.B, budget int64) {
 	for _, n := range []int{1, 8, 32, 128} {
 		b.Run(fmt.Sprintf("writers=%d", n), func(b *testing.B) {
 			if b.N != 1 {
 				b.Fatal("use -benchtime=1x")
 			}
 			const count = 65536
-			opts := Options{Dir: b.TempDir(), Projection: wordIndex(), MaxInflightBytes: 128 << 10, MaxMemTableSize: 100000, MaxCompactionSize: 8}
+			opts := Options{Dir: b.TempDir(), Projection: wordIndex(), MaxInflightBytes: budget, MaxMemTableSize: 100000, MaxCompactionSize: 8}
 			db := NewEngine(opts)
 			defer db.Close()
 			keys := make([][]byte, count)
@@ -71,6 +81,9 @@ func BenchmarkProjectedPressure(b *testing.B) {
 			for _, ms := range []int{1, 5, 10} {
 				first, _ := slices.BinarySearch(durations, time.Duration(ms)*time.Millisecond)
 				b.ReportMetric(float64(len(durations)-first), fmt.Sprintf("ge%dms", ms))
+			}
+			if budget == 32<<20 && flushTablesWritten.Load() != 0 {
+				b.Fatal("unexpected background flush")
 			}
 			db.Flush()
 			if db.InflightBytes() != 0 {
