@@ -29,11 +29,8 @@ type ConnManager struct {
 	mu          sync.RWMutex
 	connections map[uint32]handler.Conn
 
-	// wg 追踪"当前有多少个已注册的连接尚未完成物理关闭"——Add 时 +1，
-	// 每个连接的 Stop() 保证只会真正执行一次物理清理，Remove 就在那次
-	// 清理里被调用一次，对应 -1。Wait 供 Server 优雅关闭时等待所有连接
-	// 都走完各自的收尾（含 StartWriter 排空），见根包 server.go 的 Stop。
-	wg sync.WaitGroup
+	// 非空期间所有 Wait 共用一次清空通知。只有真正等待时才分配。
+	empty chan struct{}
 }
 
 var _ ConnRegistry = &ConnManager{}
@@ -48,16 +45,15 @@ func (cm *ConnManager) Add(conn handler.Conn) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 	cm.connections[conn.ID()] = conn
-	cm.wg.Add(1)
 }
 
 func (cm *ConnManager) Remove(conn handler.Conn) {
 	cm.mu.Lock()
-	_, existed := cm.connections[conn.ID()]
+	defer cm.mu.Unlock()
 	delete(cm.connections, conn.ID())
-	cm.mu.Unlock()
-	if existed {
-		cm.wg.Done()
+	if len(cm.connections) == 0 && cm.empty != nil {
+		close(cm.empty)
+		cm.empty = nil
 	}
 }
 
@@ -81,18 +77,20 @@ func (cm *ConnManager) Len() int {
 	return len(cm.connections)
 }
 
-func (cm *ConnManager) ClearConn() {
-	// 先在锁内快照并清空连接表，再在锁外逐个 Stop——Stop 内部会回调 Remove 再次加锁，
-	// 若在持锁时调用会自死锁（sync.Mutex 不可重入）。
-	cm.mu.Lock()
+func (cm *ConnManager) snapshot() []handler.Conn {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	conns := make([]handler.Conn, 0, len(cm.connections))
 	for _, conn := range cm.connections {
 		conns = append(conns, conn)
 	}
-	cm.connections = make(map[uint32]handler.Conn)
-	cm.mu.Unlock()
+	return conns
+}
 
-	for _, conn := range conns {
+func (cm *ConnManager) ClearConn() {
+	// Stop 会在物理清理结束时回调 Remove。不能提前删表，否则并发的 Wait
+	// 会把仍在执行的关闭回调误判为已结束。调用 Stop 时不持有注册表锁。
+	for _, conn := range cm.snapshot() {
 		conn.Stop()
 	}
 }
@@ -102,14 +100,7 @@ func (cm *ConnManager) ClearConn() {
 // 第一阶段：让每个连接的读循环在完成当前在途请求后主动退出，而不是被
 // ClearConn 强行打断。
 func (cm *ConnManager) BeginClosingAll() {
-	cm.mu.RLock()
-	conns := make([]handler.Conn, 0, len(cm.connections))
-	for _, conn := range cm.connections {
-		conns = append(conns, conn)
-	}
-	cm.mu.RUnlock()
-
-	for _, conn := range conns {
+	for _, conn := range cm.snapshot() {
 		conn.BeginClosing()
 	}
 }
@@ -119,15 +110,27 @@ func (cm *ConnManager) BeginClosingAll() {
 // BeginClosingAll 广播意图，再等各连接自己收尾——只有等到这里返回，
 // Server.Stop 才能确定"不会再有任何连接产出新响应了"。
 func (cm *ConnManager) Wait(timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		cm.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
+	cm.mu.Lock()
+	if len(cm.connections) == 0 {
+		cm.mu.Unlock()
 		return true
-	case <-time.After(timeout):
+	}
+	if timeout <= 0 {
+		cm.mu.Unlock()
+		return false
+	}
+	if cm.empty == nil {
+		cm.empty = make(chan struct{})
+	}
+	empty := cm.empty
+	cm.mu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-empty:
+		return true
+	case <-timer.C:
 		return false
 	}
 }

@@ -43,7 +43,9 @@ type Server struct {
 
 	ConnStartFunc func(conn Conn)
 	ConnStopFunc  func(conn Conn)
+	listenMu      sync.Mutex
 	listener      *net.TCPListener
+	acceptDone    chan struct{}
 
 	// 生命周期：Stop 关闭 done 广播「正在关停」，accept 循环据此区分「主动关停」与「瞬时错误」；
 	// stopOnce 保证 Stop 幂等（避免重复 close(done)/关闭 listener 触发 panic）。
@@ -144,10 +146,17 @@ func (s *Server) onFrameV2(msg *codec.MessageV2, conn Conn) {
 func (s *Server) Start() {
 	slog.Info("kairnet server starting", "name", s.Name, "addr", fmt.Sprintf("%s:%d", s.IP, s.Port))
 
-	s.MsgHandle.StartWorkerPool()
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	if s.listener != nil {
+		return
+	}
+	select {
+	case <-s.done:
+		return
+	default:
+	}
 
-	// 同步绑定监听器：在返回前确定成败并设好 s.listener，避免与 Stop 竞争、避免 Stop 早于
-	// 绑定导致 accept 循环空转泄漏。绑定失败则服务不启动。
 	tcpAddr, err := net.ResolveTCPAddr(s.ipVersion, fmt.Sprintf("%s:%d", s.IP, s.Port))
 	if err != nil {
 		slog.Error("kairnet resolve addr failed", "error", err)
@@ -158,7 +167,9 @@ func (s *Server) Start() {
 		slog.Error("kairnet listen failed", "error", err)
 		return
 	}
+	s.MsgHandle.StartWorkerPool()
 	s.listener = listener
+	s.acceptDone = make(chan struct{})
 
 	go s.acceptLoop(listener)
 }
@@ -181,6 +192,7 @@ const (
 // 它现在调用 transport.Limits.NewConnection 而不是包内构造函数，实际的连接收发
 // 逻辑已经完全在 transport 包里。
 func (s *Server) acceptLoop(listener *net.TCPListener) {
+	defer close(s.acceptDone)
 	var cid uint32
 	var retryDelay time.Duration
 	for {
@@ -203,17 +215,28 @@ func (s *Server) acceptLoop(listener *net.TCPListener) {
 				}
 			}
 			slog.Error("kairnet accept failed, retrying after backoff", "error", err, "backoff", retryDelay)
-			time.Sleep(retryDelay)
+			select {
+			case <-s.done:
+				return
+			case <-time.After(retryDelay):
+			}
 			continue
 		}
 		retryDelay = 0 // 一次成功 Accept 即重置退避——只在连续失败时才升级等待
 
+		select {
+		case <-s.done:
+			conn.Close()
+			return
+		default:
+		}
 		if s.ConnMgr.Len() >= s.maxConn {
 			conn.Close()
 			continue
 		}
 
-		go s.limits.NewConnection(conn, cid, s.ConnMgr, s.onFrame, s.ConnStartFunc, s.ConnStopFunc, s.onNegotiate, s.onFrameV2).Start()
+		c := s.limits.NewConnection(conn, cid, s.ConnMgr, s.onFrame, s.ConnStartFunc, s.ConnStopFunc, s.onNegotiate, s.onFrameV2)
+		go c.Start()
 		cid++
 	}
 }
@@ -253,8 +276,14 @@ func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		slog.Info("kairnet server stopping", "addr", fmt.Sprintf("%s:%d", s.IP, s.Port))
 		close(s.done) // 广播关停：accept 循环据此干净退出
-		if s.listener != nil {
-			s.listener.Close() // 解除 AcceptTCP 阻塞
+		s.listenMu.Lock()
+		listener, accepted := s.listener, s.acceptDone
+		s.listenMu.Unlock()
+		if listener != nil {
+			listener.Close()
+			// Accept 返回后仍可能正在构造和注册连接。等最后一次 Add 完成，
+			// 再排空工作池和注册表，保证没有遗漏在关闭广播之后的连接。
+			<-accepted
 		}
 
 		s.MsgHandle.Stop()          // 先等 worker 池排空在途+排队的请求

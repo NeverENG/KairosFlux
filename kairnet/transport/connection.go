@@ -252,6 +252,11 @@ func (c *Connection) resetReadDeadline() {
 	// SetReadDeadline 失败通常意味着连接已不可用，留给随后的 Read 调用返回错误
 	// 处理，这里不需要额外处理错误——设置失败不代表读取一定失败，静默忽略即可。
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.limits.readTimeout))
+	// BeginClosing 可能早于 Reader 启动，也可能与这次设置并发。
+	// 先写后检查，不能把关停刚设置的立即到期时间推迟一个读周期。
+	if c.lc.State() != lifecycle.Active {
+		_ = c.Conn.SetReadDeadline(time.Now())
+	}
 }
 
 func (c *Connection) StartReader() {
