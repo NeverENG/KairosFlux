@@ -58,13 +58,43 @@ func (f Feed) bind(access context.Context, window *recentPair, b Bindings, rules
 
 // Next follows Feed.Next. Cancelling this call only detaches this waiter.
 func (r *FeedReader) Next(ctx context.Context, consumer string) (*Delivery, error) {
+	return r.next(ctx, consumer, func(ctx context.Context, p publication) (*Delivery, error) { return r.group.read(ctx, p) })
+}
+
+// NextRange reads part of the next unacknowledged transition. The caller
+// must compare sequence and checkpoint across calls and consume all parts
+// before acknowledging the final one. Earlier parts cannot be acknowledged.
+// Only the selected change metadata is copied. The tracker remains complete.
+func (r *FeedReader) NextRange(ctx context.Context, consumer string, start, limit int) (*Delivery, int, error) {
+	if start < 0 || limit <= 0 {
+		return nil, 0, profile.ErrInvalidInput
+	}
+	total := 0
+	d, err := r.next(ctx, consumer, func(ctx context.Context, p publication) (*Delivery, error) {
+		full, err := r.group.await(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		total = len(full.Changed)
+		if start > total || start == total && start != 0 {
+			return nil, profile.ErrInvalidInput
+		}
+		return full.part(start, start+min(limit, total-start)), nil
+	})
+	if d != nil && len(d.Changed) < total-start {
+		d.store = nil
+	}
+	return d, total, err
+}
+
+func (r *FeedReader) next(ctx context.Context, consumer string, resolve func(context.Context, publication) (*Delivery, error)) (*Delivery, error) {
 	if r == nil || r.group == nil || r.group.access == nil {
 		return nil, profile.ErrInvalidInput
 	}
 	if err := r.group.access.Err(); err != nil {
 		return nil, err
 	}
-	d, err := r.feed.next(ctx, consumer, r.group.read)
+	d, err := r.feed.next(ctx, consumer, resolve)
 	if revoked := r.group.access.Err(); revoked != nil {
 		return nil, revoked
 	}
@@ -75,6 +105,15 @@ func (r *FeedReader) Next(ctx context.Context, consumer string) (*Delivery, erro
 }
 
 func (g *readGroup) read(ctx context.Context, p publication) (*Delivery, error) {
+	full, err := g.await(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return full.part(0, len(full.Changed)), nil
+}
+
+// The shared result must never receive a consumer cursor or escape to callers.
+func (g *readGroup) await(ctx context.Context, p publication) (*Delivery, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -114,14 +153,31 @@ func (g *readGroup) read(ctx context.Context, p publication) (*Delivery, error) 
 	if task.err != nil {
 		return nil, task.err
 	}
-	d := task.result
+	return task.result, nil
+}
+
+func (d *Delivery) part(start, end int) *Delivery {
 	tracker := *d.Tracker
 	// Isolate even a caller replacing the exported Graph value in place.
 	if tracker.graph != nil {
 		graph := *tracker.graph
 		tracker.graph = &graph
 	}
-	return &Delivery{Tracker: &tracker, Changed: slices.Clone(d.Changed), Withdrawn: maps.Clone(d.Withdrawn)}, nil
+	changes := slices.Clone(d.Changed[start:end])
+	var withdrawn map[string]string
+	if len(changes) == len(d.Changed) {
+		withdrawn = maps.Clone(d.Withdrawn)
+	} else if len(d.Withdrawn) > 0 {
+		for _, alias := range changes {
+			if proof, ok := d.Withdrawn[alias]; ok {
+				if withdrawn == nil {
+					withdrawn = make(map[string]string)
+				}
+				withdrawn[alias] = proof
+			}
+		}
+	}
+	return &Delivery{Tracker: &tracker, Changed: changes, Withdrawn: withdrawn}
 }
 
 func (g *readGroup) run(ctx context.Context, p publication, task *flight) {

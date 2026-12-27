@@ -13,6 +13,7 @@ import (
 )
 
 type subscription struct {
+	pages   *pageSeries
 	name    string
 	reader  *attribution.FeedReader
 	limit   int
@@ -53,9 +54,11 @@ func (s *subscription) run(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	switch {
-	case q.Action == "next" && q.Receipt == "":
+	case q.Action == "page" && q.Receipt == "":
+		return s.page(ctx, q.Continue)
+	case q.Action == "next" && q.Receipt == "" && q.Continue == "":
 		return s.next(ctx)
-	case q.Action == "ack" && q.Receipt != "":
+	case q.Action == "ack" && q.Receipt != "" && q.Continue == "":
 		return s.ack(ctx, q.Receipt)
 	default:
 		return nil, a2a.ErrInvalidInput
@@ -70,7 +73,7 @@ func (s *subscription) ack(ctx context.Context, receipt string) (confirmation, e
 		if err != nil {
 			return confirmation{}, err
 		}
-		s.receipt, s.held = "", nil
+		s.receipt, s.held, s.pages = "", nil, nil
 	}
 	return confirmation{&advanced}, nil
 }
@@ -82,7 +85,7 @@ func (s *subscription) next(ctx context.Context) (response, error) {
 	}
 	out := response{Subscription: s.name}
 	if d == nil {
-		s.receipt, s.held = "", nil
+		s.receipt, s.held, s.pages = "", nil, nil
 		out.CaughtUp = true
 		return out, nil
 	}
@@ -90,6 +93,11 @@ func (s *subscription) next(ctx context.Context) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
+	out.Receipt = s.hold(d)
+	return out, ctx.Err()
+}
+
+func (s *subscription) hold(d *attribution.Delivery) string {
 	// Keep just the cursor CAS, never the restored graph. A retry of the
 	// same transition must not invalidate a concurrent reader's receipt.
 	if s.held == nil || s.held.Sequence() != d.Sequence() || s.held.Checkpoint() != d.Checkpoint() {
@@ -97,8 +105,7 @@ func (s *subscription) next(ctx context.Context) (response, error) {
 		d.Changed, d.Withdrawn, d.Tracker = nil, nil, nil
 		s.held = d
 	}
-	out.Receipt = s.receipt
-	return out, ctx.Err()
+	return s.receipt
 }
 
 // Reserve space for the A2A envelope under the client's 64 KiB cap.

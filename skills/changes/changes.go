@@ -48,6 +48,7 @@ type Batch struct {
 }
 
 type request struct {
+	Continue     string `json:"continue,omitempty"`
 	Subscription string `json:"subscription"`
 	Action       string `json:"action"`
 	Receipt      string `json:"receipt,omitempty"`
