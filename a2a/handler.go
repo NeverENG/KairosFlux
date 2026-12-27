@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -49,12 +50,16 @@ type Skill struct {
 	Run         func(context.Context, json.RawMessage) (any, error) `json:"-"`
 }
 
-type message struct {
+// The wire fields are common to both directions. Incoming parts keep
+// their original JSON until routing and validation have succeeded.
+type message = wireMessage[part]
+
+type wireMessage[P any] struct {
 	ID        string `json:"messageId"`
 	ContextID string `json:"contextId,omitempty"`
 	TaskID    string `json:"taskId,omitempty"`
 	Role      string `json:"role"`
-	Parts     []part `json:"parts"`
+	Parts     []P    `json:"parts"`
 }
 
 type part struct {
@@ -63,6 +68,26 @@ type part struct {
 	Text      *string         `json:"text,omitempty"`
 	Raw       json.RawMessage `json:"raw,omitempty"`
 	URL       json.RawMessage `json:"url,omitempty"`
+}
+
+type invocation struct {
+	Input json.RawMessage `json:"input"`
+	Skill string          `json:"skill"`
+}
+
+type dataPart struct {
+	MediaType string `json:"mediaType"`
+	Data      any    `json:"data"`
+}
+
+// Encode the envelope and its single structured part in one pass. Keep
+// result encoding errors local until the entire response is available.
+func encodeMessage(id, contextID, role string, data any) ([]byte, error) {
+	msg := wireMessage[dataPart]{ID: id, ContextID: contextID, Role: role,
+		Parts: []dataPart{{MediaType: "application/json", Data: data}}}
+	return json.Marshal(struct {
+		Message wireMessage[dataPart] `json:"message"`
+	}{msg})
 }
 
 type request struct {
@@ -156,10 +181,7 @@ func send(w http.ResponseWriter, r *http.Request, skills map[string]Skill) {
 		return
 	}
 	// Skill selection is a KairosFlux convention inside the standard DataPart.
-	var call struct {
-		Skill string          `json:"skill"`
-		Input json.RawMessage `json:"input"`
-	}
+	var call invocation
 	if json.Unmarshal(p.Data, &call) != nil || len(call.Input) == 0 || call.Input[0] != '{' {
 		fail(w, 400, "", "expected data with skill and input object")
 		return
@@ -186,17 +208,22 @@ func send(w http.ResponseWriter, r *http.Request, skills map[string]Skill) {
 		fail(w, 500, "", "skill execution failed")
 		return
 	}
-	data, err := json.Marshal(result)
+	if msg.ContextID == "" {
+		msg.ContextID = rand.Text()
+	}
+	body, err := encodeMessage(rand.Text(), msg.ContextID, "ROLE_AGENT", result)
 	if err != nil {
 		fail(w, 500, "", "invalid skill result")
 		return
 	}
-	if msg.ContextID == "" {
-		msg.ContextID = rand.Text()
-	}
-	reply := message{ID: rand.Text(), ContextID: msg.ContextID, Role: "ROLE_AGENT", Parts: []part{{MediaType: "application/json", Data: data}}}
 	w.Header().Set("Content-Type", mediaType)
-	json.NewEncoder(w).Encode(map[string]message{"message": reply})
+	body = append(body, '\n')
+	// net/http automatically sizes small buffered replies. A large page
+	// can also advertise its exact length before the first write.
+	if len(body) >= 2048 && w.Header().Get("Content-Encoding") == "" && w.Header().Get("Transfer-Encoding") == "" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	_, _ = w.Write(body)
 }
 
 func fail(w http.ResponseWriter, code int, reason, detail string) {

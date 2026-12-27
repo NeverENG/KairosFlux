@@ -45,13 +45,8 @@ func Call(ctx context.Context, client *http.Client, baseURL, skill string, input
 	if err != nil || len(args) == 0 || args[0] != '{' {
 		return ErrInvalidInput
 	}
-	data, err := json.Marshal(map[string]any{"skill": skill, "input": json.RawMessage(args)})
-	if err != nil {
-		return err
-	}
 	cid := rand.Text()
-	m := message{ID: rand.Text(), ContextID: cid, Role: "ROLE_USER", Parts: []part{{MediaType: "application/json", Data: data}}}
-	body, err := json.Marshal(map[string]message{"message": m})
+	body, err := encodeMessage(rand.Text(), cid, "ROLE_USER", invocation{Input: args, Skill: skill})
 	const limit = 64 << 10
 	if err != nil || len(body) > limit {
 		return ErrInvalidInput
@@ -144,7 +139,7 @@ func exchange(client *http.Client, req *http.Request, expected string) ([]byte, 
 	if err != nil || typ != expected {
 		return nil, errors.New("a2a: unexpected response type")
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	raw, err := readResponse(res.Body, res.ContentLength, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +148,19 @@ func exchange(client *http.Client, req *http.Request, expected string) ([]byte, 
 		return nil, errors.New("a2a: response exceeds 64 KiB")
 	}
 	return raw, nil
+}
+
+// Content-Length is a reservation hint, never a trust boundary. Keep
+// reading to EOF (or limit+1) even when the peer understates the size.
+func readResponse(body io.Reader, size int64, limit int) ([]byte, error) {
+	r := io.LimitReader(body, int64(limit)+1)
+	if size <= bytes.MinRead || size > int64(limit) {
+		return io.ReadAll(r)
+	}
+	// ReadFrom reserves MinRead bytes before each read, including EOF.
+	buf := bytes.NewBuffer(make([]byte, 0, int(size)+bytes.MinRead))
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 // Only the KairosFlux reason distinguishes a result limit from an unrelated 422.
