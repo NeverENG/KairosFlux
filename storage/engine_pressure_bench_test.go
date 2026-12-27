@@ -1,0 +1,104 @@
+package storage
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Run with -benchtime=1x. The timer covers admission through MemTable
+// publication, including background work, but excludes final drain and audit.
+func BenchmarkProjectedPressure(b *testing.B) {
+	for _, n := range []int{1, 8, 32, 128} {
+		b.Run(fmt.Sprintf("writers=%d", n), func(b *testing.B) {
+			if b.N != 1 {
+				b.Fatal("use -benchtime=1x")
+			}
+			const count = 65536
+			opts := Options{Dir: b.TempDir(), Projection: wordIndex(), MaxInflightBytes: 128 << 10, MaxMemTableSize: 100000, MaxCompactionSize: 8}
+			db := NewEngine(opts)
+			defer db.Close()
+			keys := make([][]byte, count)
+			for i := range keys {
+				keys[i] = fmt.Appendf(nil, "profile/%07d", i)
+			}
+			value := append([]byte("east "), bytes.Repeat([]byte("x"), 251)...)
+			durations := make([]time.Duration, count+count/4)
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for j := range n {
+				wg.Go(func() {
+					<-start
+					for i := j; i < count; i += n {
+						begin := time.Now()
+						err := db.Put(keys[i], value)
+						durations[i] = time.Since(begin)
+						if err != nil {
+							b.Error(err)
+							return
+						}
+						if i%4 == 0 {
+							begin = time.Now()
+							err = db.Delete(keys[i])
+							durations[count+i/4] = time.Since(begin)
+							if err != nil {
+								b.Error(err)
+								return
+							}
+						}
+					}
+				})
+			}
+			ResetCompactionStats()
+			b.ResetTimer()
+			close(start)
+			wg.Wait()
+			b.StopTimer()
+			if b.Failed() {
+				return
+			}
+			b.ReportMetric(float64(len(durations))/b.Elapsed().Seconds(), "ops/s")
+			slices.Sort(durations)
+			for _, p := range []int{50, 95, 99} {
+				b.ReportMetric(float64(durations[(len(durations)*p-1)/100])/1e3, fmt.Sprintf("p%d-us", p))
+			}
+			db.Flush()
+			if db.InflightBytes() != 0 {
+				b.Fatal("credit leak", db.InflightBytes())
+			}
+			check := func(db *Engine) {
+				rows, _, err := db.LookupTerms(b.Context(), opts.Projection.Revision, "east")
+				if err != nil || len(rows) != count*3/4 {
+					b.Fatal(len(rows), err)
+				}
+				seen := make(map[string]bool, len(rows))
+				for _, r := range rows {
+					if !bytes.Equal(r.Value, value) {
+						b.Fatal("wrong value", string(r.Key))
+					}
+					seen[string(r.Key)] = true
+				}
+				for i, k := range keys {
+					if seen[string(k)] != (i%4 != 0) {
+						b.Fatal("wrong visibility", string(k))
+					}
+				}
+			}
+			check(db)
+			if err := db.Close(); err != nil {
+				b.Fatal(err)
+			}
+			s := ReadCompactionStats()
+			if s.FlushBytes == 0 {
+				b.Fatal("no flush")
+			}
+			b.ReportMetric(1+float64(s.CompactionBytes)/float64(s.FlushBytes), "main-WA")
+			reopened := NewEngine(opts)
+			defer reopened.Close()
+			check(reopened)
+		})
+	}
+}

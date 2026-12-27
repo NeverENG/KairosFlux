@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -42,7 +43,9 @@ type Engine struct {
 
 	sst *SSTable
 
-	credits *credit.Pool // 字节级令牌桶背压：限制未 flush 数据的内存占用
+	closed        bool // protected by mu, fences publication after projection
+	creditWaiters atomic.Int64
+	credits       *credit.Pool // 字节级令牌桶背压：限制未 flush 数据的内存占用
 
 	// 构造时从 config 快照的阈值：flush 触发大小与 compaction 触发文件数。快照而非在
 	// 后台 goroutine（FlushWorker/ListenCompactCh）里读全局 config.G，避免与（测试中）
@@ -328,10 +331,12 @@ func (m *Engine) SnapshotLive() []LogEntry {
 	return out
 }
 
-// search 在跳表中查找指定 key，返回值和是否找到
+// Put 写入值，nil 表示墓碑。
 func (m *Engine) Put(key []byte, value []byte) error {
 	full := int64(len(key)) + int64(len(value))
-	m.acquireCredit(full) // 字节级令牌桶背压：信用不足则阻塞
+	if !m.acquireCredit(full) {
+		return os.ErrClosed
+	}
 	// A signature and its payload must remain immutable together.
 	if m.opts.Projection.enabled() {
 		key, value = bytes.Clone(key), bytes.Clone(value)
@@ -339,6 +344,11 @@ func (m *Engine) Put(key []byte, value []byte) error {
 	sig := m.opts.Projection.project(key, value)
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		m.credits.Release(full)
+		return os.ErrClosed
+	}
 	if m.active == nil || m.active.head == nil {
 		m.mu.Unlock()
 		m.credits.Release(full) // 写入未发生，归还信用
@@ -351,8 +361,9 @@ func (m *Engine) Put(key []byte, value []byte) error {
 		m.recordTermChange(key, sig)
 	}
 
-	// 检查 active 表大小是否超过阈值，触发 flush
-	if m.active.size > m.maxSize {
+	// 预占信用到写入之间可能暂停投影，等待者触发的 flush 也可能已刷空。
+	// 发布时补发信号，确保仍在等待的写入有机会获得信用。
+	if m.active.size > m.maxSize || m.creditWaiters.Load() > 0 {
 		m.StartFlush()
 	}
 	m.mu.Unlock()
@@ -365,13 +376,21 @@ func (m *Engine) Put(key []byte, value []byte) error {
 }
 
 // acquireCredit 为本次写入预占 n 字节信用；不足时先触发 flush 以归还信用，再阻塞等待。
-func (m *Engine) acquireCredit(n int64) {
+func (m *Engine) acquireCredit(n int64) bool {
 	if m.credits.TryAcquire(n) {
-		return
+		return true
 	}
-	metrics.BackpressureStalls.Add(1) // 快路径未命中，将触发 flush 并阻塞等待信用
-	m.StartFlush()                    // 确保有 flush 在路上来归还信用，避免永久阻塞
-	m.credits.Acquire(n)
+	// 先登记再发信号，与 Put 发布后的检查配对，避免窗口期丢失唤醒。
+	m.creditWaiters.Add(1)
+	defer m.creditWaiters.Add(-1)
+	select {
+	case <-m.stopCh:
+		return false
+	default:
+	}
+	metrics.BackpressureStalls.Add(1)
+	m.StartFlush()
+	return m.credits.Acquire(n)
 }
 
 // InflightBytes 返回当前未 flush（active + 正在刷的 dirty）占用的字节信用，供观测/压测使用。
@@ -379,47 +398,19 @@ func (m *Engine) InflightBytes() int64 {
 	return m.credits.Used()
 }
 
-// insert 在跳表中插入键值对（无锁版本，由调用者保证线程安全）
-// insert 插入或覆盖 key，并返回本次操作使 byteSize 变化的增量（覆盖写可能为负）。
-// 调用方用该增量做背压信用对账。
+// Delete 写入墓碑，遮住已刷盘的同名旧值。
 func (m *Engine) Delete(key []byte) error {
-	full := int64(len(key)) // 墓碑 value 为 nil
-	m.acquireCredit(full)
-	if m.opts.Projection.enabled() {
-		key = bytes.Clone(key)
-	}
-
-	m.mu.Lock()
-	if m.active == nil || m.active.head == nil {
-		m.mu.Unlock()
-		m.credits.Release(full)
-		return ErrMemTableUnavailable
-	}
-
-	// 写入墓碑(Value==nil)而非物理删除：物理删除只能去掉 active 中的节点，
-	// 无法 shadow 已 flush 到 SSTable 的同名旧值——读路径会从 SSTable 把它「复活」。
-	// 删除因此变为幂等盲写，不再返回 key not found。
-	delta := m.active.insert(key, nil)
-	if m.opts.Projection.enabled() {
-		m.active.record(key, signature{})
-		m.recordTermChange(key, signature{})
-	}
-
-	if m.active.size > m.maxSize {
-		m.StartFlush()
-	}
-	m.mu.Unlock()
-
-	if over := full - delta; over != 0 {
-		m.credits.Release(over)
-	}
-	return nil
+	return m.Put(key, nil)
 }
 
 // Close stops background workers and retires cached SSTable descriptors.
 // A pinned reader retains its handle until the last matching closeRef.
 func (m *Engine) Close() error {
 	m.closeOnce.Do(func() {
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
+		m.credits.Close()
 		close(m.stopCh)
 		m.workers.Wait()
 		m.closeErr = m.sst.closeFiles()

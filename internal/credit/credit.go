@@ -11,6 +11,7 @@ type Pool struct {
 	cond   *sync.Cond
 	budget int64 // <=0 表示不限制（背压关闭）
 	used   int64
+	closed bool
 }
 
 // New 构造一个预算为 budget 字节的信用池；budget <= 0 表示不限制。
@@ -30,7 +31,7 @@ func (p *Pool) fits(n int64) bool {
 func (p *Pool) TryAcquire(n int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.fits(n) {
+	if !p.closed && p.fits(n) {
 		p.used += n
 		return true
 	}
@@ -38,13 +39,26 @@ func (p *Pool) TryAcquire(n int64) bool {
 }
 
 // Acquire 占用 n 字节信用；信用不足时阻塞，直到他方 Release 释放出空间。
-func (p *Pool) Acquire(n int64) {
+// 池关闭时返回 false，不占用信用。
+func (p *Pool) Acquire(n int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for !p.fits(n) {
+	for !p.closed && !p.fits(n) {
 		p.cond.Wait()
 	}
+	if p.closed {
+		return false
+	}
 	p.used += n
+	return true
+}
+
+// Close 拒绝新申请并唤醒所有等待者。已预占的信用仍由持有者归还。
+func (p *Pool) Close() {
+	p.mu.Lock()
+	p.closed = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
 }
 
 // Release 归还 n 字节信用并唤醒所有等待者。
