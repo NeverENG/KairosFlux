@@ -14,6 +14,8 @@
 
 [Branches and changesets (Chinese)](docs/proposals/007-branch-changeset.md) · Fork knowledge on a fixed snapshot and preview merge conflicts, changed premises and combined outcomes.
 
+[Hypotheses and verification (Chinese)](docs/proposals/008-belief.md) · Discover cross-source conditions, challenge them with held-out cases and follow evidence revisions.
+
 **KairosFlux is the time-series and research-memory layer for the QuantScore researcher agent and the QuantBrew quantitative engine.** It durably stores market data, versioned research records, and backtest evidence so a researcher can inspect what was known at a past point in time, with attributable writes instead of memory living only in an agent chat. The default is a standalone Go database (WAL + LSM); distributed paths are optional.
 
 | System | Responsibility |
