@@ -92,6 +92,7 @@ func BenchmarkProjectedPressure(b *testing.B) {
 				b.Fatal(err)
 			}
 			s := ReadCompactionStats()
+			b.ReportMetric(float64(flushTablesWritten.Load()), "tables")
 			if s.FlushBytes == 0 {
 				b.Fatal("no flush")
 			}

@@ -162,6 +162,7 @@ func (ss *SSTable) writeTable(entries []LogEntry, prepared map[string]signature)
 	terms.publish()
 	ss.AddMeta(meta)
 	flushBytesWritten.Add(size)
+	flushTablesWritten.Add(1)
 	return nil
 }
 

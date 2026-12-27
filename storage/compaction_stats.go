@@ -47,6 +47,7 @@ func parseCreateTsFromName(name string) int64 {
 // 写放大 = (flush + compaction) / flush，即一条数据平均被 compaction 重写多少遍。
 // 零成本原子计数，供 benchmark 量化，也可后续接入 metrics。
 var (
+	flushTablesWritten     atomic.Int64 // 成功发布的 L0 表数，区分小表碎片与字节放大
 	flushBytesWritten      atomic.Int64
 	compactionBytesWritten atomic.Int64
 )
@@ -67,6 +68,7 @@ func ReadCompactionStats() CompactionStats {
 
 // ResetCompactionStats 清零计数（供 benchmark 隔离测量）。
 func ResetCompactionStats() {
+	flushTablesWritten.Store(0)
 	flushBytesWritten.Store(0)
 	compactionBytesWritten.Store(0)
 }
