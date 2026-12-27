@@ -25,27 +25,8 @@ import (
 )
 
 func remoteFeed(t testing.TB, access context.Context, waves int) *attribution.FeedReader {
-	t.Helper()
-	r := replayCase{Dir: t.TempDir()}
-	in := r.publish(t)
-	var calls int
-	binding := attribution.Bindings{Model: semantic.KV(), Definition: paymentDefinition(t, &calls), Base: in.pins, Events: in.pins, Studies: in.studies}
-	rules := replayRules(&calls)
-	f := attribution.Feed{Store: in.archive.(*kf.Engine), Name: "billing/payer"}
-	var states [2]*attribution.Tracker
-	for i, id := range []string{r.Paid, r.Pending} {
-		tr, err := attribution.Restore(t.Context(), in.archive, id, binding, rules...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		states[i] = tr
-	}
-	for i := range waves {
-		if ok, err := f.Publish(t.Context(), uint64(i), states[i%2]); err != nil || !ok {
-			t.Fatal(i, ok, err)
-		}
-	}
-	return f.Bind(access, binding, rules...)
+	setup := prepareDeliveries(t, waves, false)
+	return setup.feed.BindRecent(access, setup.binding, setup.rules...)
 }
 
 func changesServer(t testing.TB, r *attribution.FeedReader, name string, max int) *httptest.Server {
@@ -260,16 +241,28 @@ func TestRemoteAttributionScope(t *testing.T) {
 
 // Compare complete handoffs, including cursor writes. The subprocess test
 // separately covers a consumer's durable effect, excluded from this timer.
-func BenchmarkRemoteAttribution(b *testing.B) {
+func BenchmarkRemoteAttribution(b *testing.B)              { benchmarkRemote(b, false, false) }
+func BenchmarkRemoteRecentAttribution(b *testing.B)        { benchmarkRemote(b, true, false) }
+func BenchmarkRemoteReissueAttribution(b *testing.B)       { benchmarkRemote(b, false, true) }
+func BenchmarkRemoteRecentReissueAttribution(b *testing.B) { benchmarkRemote(b, true, true) }
+
+func benchmarkRemote(b *testing.B, recent, reissue bool) {
 	const waves = 16
 	ctx := b.Context()
-	reader := remoteFeed(b, ctx, waves)
+	setup := prepareDeliveries(b, waves, reissue)
+	bind := setup.feed.Bind
+	if recent {
+		bind = setup.feed.BindRecent
+	}
 	for _, transport := range []string{"local", "http"} {
 		for _, n := range []int{1, 8, 32} {
 			b.Run(fmt.Sprintf("%s/%d", transport, n), func(b *testing.B) {
 				if b.N != 1 {
 					b.Fatal("use -benchtime=1x")
 				}
+				// Start with a cold reader for each transport and concurrency level.
+				reader := bind(b.Context(), setup.binding, setup.rules...)
+				setup.journal.reads.Store(0)
 				lat := make([]time.Duration, n*waves)
 				var wg sync.WaitGroup
 				start := make(chan struct{})
@@ -286,9 +279,13 @@ func BenchmarkRemoteAttribution(b *testing.B) {
 							begin := time.Now()
 							var ack func(context.Context) (bool, error)
 							var fields [48]changes.Change
+							count := 48
+							if reissue && i > 0 {
+								count = 1
+							}
 							if s != nil {
 								d, err := changes.Next(ctx, s.Client(), s.URL, name)
-								if err != nil || d == nil || d.Sequence != uint64(i+1) || len(d.Changes) != 48 {
+								if err != nil || d == nil || d.Sequence != uint64(i+1) || len(d.Changes) != count {
 									b.Error(name, i, err)
 									return
 								}
@@ -296,7 +293,7 @@ func BenchmarkRemoteAttribution(b *testing.B) {
 								ack = d.Ack
 							} else {
 								d, err := reader.Next(ctx, name)
-								if err != nil || d == nil || d.Sequence() != uint64(i+1) || len(d.Changed) != 48 {
+								if err != nil || d == nil || d.Sequence() != uint64(i+1) || len(d.Changed) != count {
 									b.Error(name, i, err)
 									return
 								}
@@ -306,8 +303,12 @@ func BenchmarkRemoteAttribution(b *testing.B) {
 								}
 								ack = d.Ack
 							}
-							for k, c := range fields {
-								if i%2 == 0 {
+							for k, c := range fields[:count] {
+								if reissue && k == 0 && c.Proof != setup.proofs[i] {
+									b.Error("wrong proof", name, i)
+									return
+								}
+								if reissue || i%2 == 0 {
 									if c.State != semantic.Corroborated || c.Proof == "" || c.Withdrawn != "" || k == 0 && (c.Alias != "payer/0" || c.Value != profile.True) {
 										b.Error(name, i, c)
 										return
@@ -331,6 +332,7 @@ func BenchmarkRemoteAttribution(b *testing.B) {
 				close(start)
 				wg.Wait()
 				b.StopTimer()
+				b.ReportMetric(float64(setup.journal.reads.Load()), "manifests")
 				slices.Sort(lat)
 				for _, p := range []int{50, 95, 99} {
 					b.ReportMetric(float64(lat[(len(lat)*p-1)/100])/1e6, fmt.Sprintf("p%d-ms", p))

@@ -45,8 +45,12 @@ func (r replayCase) store(t testing.TB, name string, create bool) *kf.Engine {
 }
 
 func replayRules(calls *int) []dependency.Rule {
+	return objectRules(calls, 1)
+}
+
+func objectRules(calls *int, objects int) []dependency.Rule {
 	var rules []dependency.Rule
-	for i := range 48 {
+	for i := range 48 * objects {
 		alias := fmt.Sprintf("payer/%d", i)
 		rules = append(rules, dependency.Rule{ID: alias, Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
 			(*calls)++
@@ -112,6 +116,12 @@ func TestAttributionReplay(t *testing.T) {
 }
 
 func (r *replayCase) publish(t testing.TB) replayInputs {
+	return r.publishObjects(t, 1)
+}
+
+// Additional objects widen the same 48-member role, without inventing
+// new identities or changing the original book transaction.
+func (r *replayCase) publishObjects(t testing.TB, objects int) replayInputs {
 	ctx := t.Context()
 	pins := r.store(t, "pins", true)
 	archive := r.store(t, "archive", true)
@@ -145,9 +155,14 @@ func (r *replayCase) publish(t testing.TB) replayInputs {
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := make([]string, objects)
+	items[0] = "book"
+	for i := 1; i < objects; i++ {
+		items[i] = fmt.Sprintf("item-%d", i)
+	}
 	queries := map[string]attribution.Query{}
-	for i := range 48 {
-		queries[fmt.Sprintf("payer/%d", i)] = attribution.Query{Predicate: payer, Key: fmt.Sprintf("m:M%d", i), Object: "book"}
+	for i := range 48 * objects {
+		queries[fmt.Sprintf("payer/%d", i)] = attribution.Query{Predicate: payer, Key: fmt.Sprintf("m:M%d", i%48), Object: items[i/48]}
 	}
 	save := func(other semantic.Provider, budget int) string {
 		t.Helper()
@@ -160,7 +175,7 @@ func (r *replayCase) publish(t testing.TB) replayInputs {
 			t.Fatal(err)
 		}
 		o = report.Ontology
-		tr, err := attribution.Track(ctx, x, o, queries, replayRules(&calls)...)
+		tr, err := attribution.Track(ctx, x, o, queries, objectRules(&calls, objects)...)
 		if err != nil {
 			t.Fatal(err)
 		}

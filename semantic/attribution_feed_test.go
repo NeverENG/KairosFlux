@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -168,16 +169,28 @@ func (a *countedJournal) GetVersion(k string, seq uint64) (evidence.Version, boo
 	return a.Engine.GetVersion(k, seq)
 }
 
-func benchmarkAttributionFeed(b *testing.B, shared, reissue bool) {
+type deliveryFixture struct {
+	feed    attribution.Feed
+	binding attribution.Bindings
+	rules   []dependency.Rule
+	proofs  []string
+	journal *countedJournal
+	calls   *int
+}
+
+func prepareDeliveries(b testing.TB, waves int, reissue bool) deliveryFixture {
+	return prepareObjectDeliveries(b, waves, reissue, 1)
+}
+
+func prepareObjectDeliveries(b testing.TB, waves int, reissue bool, objects int) deliveryFixture {
 	r := replayCase{Dir: b.TempDir()}
-	in := r.publish(b)
+	in := r.publishObjects(b, objects)
 	ctx := b.Context()
 	var calls int
 	binding := attribution.Bindings{Model: semantic.KV(), Definition: paymentDefinition(b, &calls), Base: in.pins, Events: in.pins, Studies: in.studies}
-	rules := replayRules(&calls)
+	rules := objectRules(&calls, objects)
 	f := attribution.Feed{Store: in.archive.(*kf.Engine), Name: "billing/payer"}
-	const waves = 16
-	var proofs [waves]string
+	proofs := make([]string, waves)
 	if reissue {
 		tr, err := attribution.Restore(ctx, in.archive, r.Paid, binding, rules...)
 		if err != nil {
@@ -232,6 +245,14 @@ func benchmarkAttributionFeed(b *testing.B, shared, reissue bool) {
 	}
 	journal := &countedJournal{Engine: in.archive.(*kf.Engine)}
 	f.Store = journal
+	return deliveryFixture{f, binding, rules, proofs, journal, &calls}
+}
+
+func benchmarkAttributionFeed(b *testing.B, shared, reissue bool) {
+	const waves = 16
+	ctx := b.Context()
+	fixture := prepareDeliveries(b, waves, reissue)
+	f, binding, rules, proofs, journal := fixture.feed, fixture.binding, fixture.rules, fixture.proofs, fixture.journal
 	next := func(ctx context.Context, name string) (*attribution.Delivery, error) {
 		return f.Next(ctx, name, binding, rules...)
 	}
@@ -288,8 +309,8 @@ func benchmarkAttributionFeed(b *testing.B, shared, reissue bool) {
 			b.ReportMetric(float64(len(lat))/b.Elapsed().Seconds(), "deliveries/s")
 		})
 	}
-	if calls != 0 {
-		b.Fatal("unexpected evaluation", calls)
+	if *fixture.calls != 0 {
+		b.Fatal("unexpected evaluation", *fixture.calls)
 	}
 }
 
@@ -396,4 +417,122 @@ func TestAttributionFeedChanges(t *testing.T) {
 	rules[0].Revision = "1"
 	delete(queries, "payer/1")
 	reject()
+}
+
+// A forward walk should open each checkpoint once even across retries.
+// A consumer more than two checkpoints behind must restore its own pair.
+func TestRecentReaderHistory(t *testing.T) {
+	ctx := t.Context()
+	fx := prepareDeliveries(t, 4, true)
+	access, revoke := context.WithCancel(ctx)
+	defer revoke()
+	reader := fx.feed.BindRecent(access, fx.binding, fx.rules...)
+	read := func(name string, seq uint64) *attribution.Delivery {
+		t.Helper()
+		d, err := reader.Next(ctx, name)
+		if err != nil || d == nil || d.Sequence() != seq {
+			t.Fatal(name, seq, d, err)
+		}
+		proof, ok := d.Tracker.Graph().Projected("payer/0", "proof")
+		if !ok || string(proof) != fx.proofs[seq-1] || len(d.Withdrawn) != 0 || d.Changed[0] != "payer/0" {
+			t.Fatal("wrong historical proof", name, seq)
+		}
+		return d
+	}
+	ack := func(d *attribution.Delivery) {
+		t.Helper()
+		if ok, err := d.Ack(ctx); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	d := read("fast", 1)
+	d.Changed[0] = "edited"
+	*d.Tracker.Graph() = dependency.Graph{}
+	*d.Tracker = attribution.Tracker{}
+	ack(read("slow", 1))
+	ack(read("fast", 1))
+	if fx.journal.reads.Load() != 1 {
+		t.Fatal("reopened repeated transition", fx.journal.reads.Load())
+	}
+	for seq := uint64(2); seq <= 4; seq++ {
+		ack(read("fast", seq))
+		if n := fx.journal.reads.Load(); n != int64(seq) {
+			t.Fatal("predecessor reopened", n)
+		}
+	}
+	late := read("slow", 2)
+	if n := fx.journal.reads.Load(); n != 6 {
+		t.Fatal("history retained beyond the pair", n)
+	}
+	missing := fx.binding
+	missing.Studies = nil
+	isolated := fx.feed.BindRecent(ctx, missing, fx.rules...)
+	if d, err := isolated.Next(ctx, "slow"); err == nil || d != nil {
+		t.Fatal("cross-reader reuse")
+	}
+	revoke()
+	if ok, err := late.Ack(ctx); ok || !errors.Is(err, context.Canceled) {
+		t.Fatal(ok, err)
+	}
+	if d, err := reader.Next(ctx, "slow"); d != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal(d, err)
+	}
+	if *fx.calls != 0 {
+		t.Fatal("unexpected rule evaluation")
+	}
+}
+
+// Keep readers reachable across revocation. Only the retained transition
+// should go away. This estimates a fixture-specific heap cost, not a bound.
+func BenchmarkRecentReaderRetention(b *testing.B) {
+	for _, tc := range []struct{ objects, readers int }{{1, 16}, {32, 8}, {256, 2}} {
+		b.Run(fmt.Sprintf("aliases=%d", 48*tc.objects), func(b *testing.B) {
+			benchmarkRecentRetention(b, tc.objects, tc.readers)
+		})
+	}
+}
+
+func benchmarkRecentRetention(b *testing.B, objects, n int) {
+	if b.N != 1 {
+		b.Fatal("use -benchtime=1x")
+	}
+	b.StopTimer()
+	ctx := b.Context()
+	f := prepareObjectDeliveries(b, 2, true, objects)
+	first, err := f.feed.Next(ctx, "retention", f.binding, f.rules...)
+	if err != nil || first == nil {
+		b.Fatal(err)
+	}
+	if ok, err := first.Ack(ctx); !ok || err != nil {
+		b.Fatal(ok, err)
+	}
+	access, revoke := context.WithCancel(ctx)
+	defer revoke()
+	readers := make([]*attribution.FeedReader, n)
+	for i := range readers {
+		readers[i] = f.feed.BindRecent(access, f.binding, f.rules...)
+	}
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	b.ResetTimer()
+	b.StartTimer()
+	for _, r := range readers {
+		d, err := r.Next(ctx, "retention")
+		if err != nil || d == nil || d.Sequence() != 2 {
+			b.Fatal(d, err)
+		}
+	}
+	b.StopTimer()
+	active := heap()
+	revoke()
+	after := heap()
+	runtime.KeepAlive(readers)
+	b.ReportMetric(float64(active-before)/float64(n), "live-B/reader")
+	b.ReportMetric(float64(active-after)/float64(n), "released-B/reader")
 }
