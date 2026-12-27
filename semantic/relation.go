@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 
 	"github.com/ChronoBrew/KairosFlux/belief"
 	"github.com/ChronoBrew/KairosFlux/evidence"
@@ -81,15 +83,32 @@ func (m Model) Program() belief.IndexedProgram {
 }
 
 type Finding struct {
-	Candidate Candidate
-	Belief    *belief.Belief
+	Candidate    Candidate
+	Belief       *belief.Belief
+	NovelMatches int
 }
 
 // Study freezes the candidate set. A later discovery run may introduce
 // competitors that did not exist when this study was created.
 type Study struct {
-	Discovery Catalog
-	Findings  []Finding
+	discovery Catalog
+	findings  []Finding
+	snapshot  *evidence.Snapshot
+}
+
+func (s Study) Findings() []Finding { return slices.Clone(s.findings) }
+func (s Study) Discovery() Catalog {
+	c := s.discovery
+	c.Candidates = slices.Clone(c.Candidates)
+	c.Entities = slices.Clone(c.Entities)
+	for i, e := range c.Entities {
+		fields := slices.Clone(e.Fields)
+		for j, f := range fields {
+			fields[j].Kinds = maps.Clone(f.Kinds)
+		}
+		c.Entities[i].Fields = fields
+	}
+	return c
 }
 
 func (m Model) Investigate(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, domain string, minDistinct int, policy belief.Policy, limit int) (Study, error) {
@@ -100,7 +119,7 @@ func (m Model) Investigate(ctx context.Context, a evidence.Archive, s *evidence.
 	if err != nil {
 		return Study{}, err
 	}
-	out := Study{Discovery: catalog}
+	out := Study{discovery: catalog, snapshot: s}
 	for _, candidate := range catalog.Candidates[:min(limit, len(catalog.Candidates))] {
 		h, err := m.Hypothesis(candidate.Relation)
 		if err != nil {
@@ -110,12 +129,13 @@ func (m Model) Investigate(ctx context.Context, a evidence.Archive, s *evidence.
 		if err != nil {
 			return Study{}, err
 		}
-		out.Findings = append(out.Findings, Finding{candidate, b})
+		out.findings = append(out.findings, Finding{candidate, b, b.NovelMatches()})
 	}
 	return out, nil
 }
 
 var ErrAmbiguous = errors.New("semantic: competing or untested references")
+var ErrRepeated = errors.New("semantic: validation repeated only discovery identifiers")
 var ErrUnverified = errors.New("semantic: no supported reference")
 
 // Resolve requires one supported hypothesis and actual refutations for
@@ -123,15 +143,15 @@ var ErrUnverified = errors.New("semantic: no supported reference")
 func (s Study) Resolve(from Endpoint, key string) (Relation, belief.Witness, error) {
 	var chosen *Finding
 	unresolved := false
-	for i, c := range s.Discovery.Candidates {
+	for i, c := range s.discovery.Candidates {
 		if c.Relation.From != from {
 			continue
 		}
-		if i >= len(s.Findings) {
+		if i >= len(s.findings) {
 			unresolved = true
 			continue
 		}
-		f := &s.Findings[i]
+		f := &s.findings[i]
 		switch f.Belief.Verification().State {
 		case belief.Refuted:
 			continue
@@ -150,6 +170,9 @@ func (s Study) Resolve(from Endpoint, key string) (Relation, belief.Witness, err
 	if unresolved {
 		return Relation{}, belief.Witness{}, ErrAmbiguous
 	}
+	if chosen.NovelMatches == 0 {
+		return Relation{}, belief.Witness{}, ErrRepeated
+	}
 	w, ok := chosen.Belief.Explain(key)
 	if !ok || w.Verdict != belief.Supports || w.Match == nil || w.Match.Count != 1 {
 		return Relation{}, belief.Witness{}, ErrUnverified
@@ -160,15 +183,71 @@ func (s Study) Resolve(from Endpoint, key string) (Relation, belief.Witness, err
 // Advance retains the original discovery statistics and challenges the
 // same candidates on a new snapshot. Impacts follow Findings order.
 func (s Study) Advance(ctx context.Context, snapshot *evidence.Snapshot) (Study, []belief.Impact, error) {
-	next := Study{Discovery: s.Discovery}
+	if snapshot == nil || s.snapshot == nil {
+		return Study{}, nil, belief.ErrInvalid
+	}
+	if len(s.findings) == 0 {
+		if _, err := s.snapshot.Diff(snapshot); err != nil {
+			return Study{}, nil, err
+		}
+	}
+	next := Study{discovery: s.discovery, snapshot: snapshot}
 	var impacts []belief.Impact
-	for _, f := range s.Findings {
+	for _, f := range s.findings {
 		b, r, err := f.Belief.Advance(ctx, snapshot)
 		if err != nil {
 			return Study{}, nil, err
 		}
-		next.Findings = append(next.Findings, Finding{f.Candidate, b})
+		next.findings = append(next.findings, Finding{f.Candidate, b, b.NovelMatches()})
 		impacts = append(impacts, r)
 	}
 	return next, impacts, nil
+}
+
+// Prediction is a precise target revision predicted by one supported relation.
+type Prediction struct {
+	Via    Endpoint
+	Target evidence.Ref
+}
+type Disagreement struct {
+	Subject     evidence.Ref
+	Predictions []Prediction
+}
+
+// Distinguish returns an actual case where competing supported references
+// disagree about the destination. It never chooses which interpretation wins.
+// A false result means no such witness among the tested candidates.
+func (s Study) Distinguish(ctx context.Context, from Endpoint) (Disagreement, bool, error) {
+	var rivals []Finding
+	for _, f := range s.findings {
+		if f.Candidate.Relation.From == from && f.Belief.Verification().State == belief.Supported {
+			rivals = append(rivals, f)
+		}
+	}
+	if len(rivals) < 2 {
+		return Disagreement{}, false, nil
+	}
+	for _, key := range s.snapshot.Sources()[from.Family.Source].Keys() {
+		if err := ctx.Err(); err != nil {
+			return Disagreement{}, false, err
+		}
+		var d Disagreement
+		differs := false
+		for _, r := range rivals {
+			w, ok := r.Belief.Explain(key)
+			if !ok || w.Verdict != belief.Supports {
+				continue
+			}
+			d.Subject = w.Pins[0]
+			pred := Prediction{r.Candidate.Relation.To, w.Pins[1]}
+			if len(d.Predictions) > 0 && pred.Target != d.Predictions[0].Target {
+				differs = true
+			}
+			d.Predictions = append(d.Predictions, pred)
+		}
+		if differs {
+			return d, true, nil
+		}
+	}
+	return Disagreement{}, false, nil
 }

@@ -179,3 +179,26 @@ func (idx *lookup) advance(ctx context.Context, s *evidence.Snapshot, d evidence
 	}
 	return &next, nil
 }
+
+// NovelMatches counts distinct supported validation tokens absent from
+// discovery. Repeated references to a familiar target contribute zero.
+func (b *Belief) NovelMatches() int {
+	tokens := map[string]uint8{}
+	for key, t := range b.rec.Trials {
+		if t.Bucket == "" {
+			continue
+		}
+		if !ValidationKey(key) {
+			tokens[t.Bucket] |= 1
+		} else if t.Verdict == Supports {
+			tokens[t.Bucket] |= 2
+		}
+	}
+	n := 0
+	for _, mask := range tokens {
+		if mask == 2 {
+			n++
+		}
+	}
+	return n
+}

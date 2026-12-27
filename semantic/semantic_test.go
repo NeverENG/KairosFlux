@@ -105,6 +105,25 @@ func TestUnalignedSemanticDiscovery(t *testing.T) {
 	if _, _, err := limited.Resolve(from, special); !errors.Is(err, ErrAmbiguous) {
 		t.Fatal("budget selected winner", err)
 	}
+	// Equal coverage cannot identify a column. A permutation can preserve
+	// every match count while routing two cases to the wrong entity.
+	if _, found, err := study.Distinguish(ctx, from); err != nil || found {
+		t.Fatal(found, err)
+	}
+	old := slices.Clone(b.Refs)
+	x, y := b.Refs[2].Key, b.Refs[3].Key
+	put(right, &b, x, fmt.Sprintf(`{"alias":"%s"}`, strings.TrimPrefix(y, "profile/")))
+	put(right, &b, y, fmt.Sprintf(`{"alias":"%s"}`, strings.TrimPrefix(x, "profile/")))
+	permuted, _, err := study.Advance(ctx, snap())
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, found, err := permuted.Distinguish(ctx, from)
+	if err != nil || !found || len(diff.Predictions) != 2 || diff.Predictions[0].Target.Key == diff.Predictions[1].Target.Key {
+		t.Fatal(diff, err)
+	}
+	t.Logf("distinguishing case %s -> %s versus %s", diff.Subject.Key, diff.Predictions[0].Target.Key, diff.Predictions[1].Target.Key)
+	b.Refs = old
 	// The two plausible joins diverge on exactly one held-out record.
 	key := "profile/" + id
 	put(right, &b, key, `{"alias":"different"}`)
@@ -124,14 +143,14 @@ func TestUnalignedSemanticDiscovery(t *testing.T) {
 	if _, _, err := study.Resolve(from, special); !errors.Is(err, ErrAmbiguous) {
 		t.Fatal("old ambiguity lost")
 	}
-	if ws := next.Findings[1].Belief.Counterexamples(1); len(ws) != 1 || ws[0].Match.Count != 0 || !ws[0].Match.Exhaustive {
+	if ws := next.Findings()[1].Belief.Counterexamples(1); len(ws) != 1 || ws[0].Match.Count != 0 || !ws[0].Match.Exhaustive {
 		t.Fatal(ws)
 	}
 	main, err := branch.Create(ctx, archive, "main", "owner", dependency.Input{Snapshot: revised})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := next.Findings[0].Belief.Stage(ctx, main, "discover", "reference")
+	plan, err := next.Findings()[0].Belief.Stage(ctx, main, "discover", "reference")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +159,7 @@ func TestUnalignedSemanticDiscovery(t *testing.T) {
 	}
 	b.Complete = false
 	incomplete, _, err := next.Advance(ctx, snap())
-	if err != nil || incomplete.Findings[0].Belief.Verification().State != belief.Inconclusive {
+	if err != nil || incomplete.Findings()[0].Belief.Verification().State != belief.Inconclusive {
 		t.Fatal(err)
 	}
 	// Even under partial coverage, two exact witnesses disprove uniqueness.
@@ -149,9 +168,23 @@ func TestUnalignedSemanticDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	examples := duplicate.Findings[1].Belief.Counterexamples(1)
+	examples := duplicate.Findings()[1].Belief.Counterexamples(1)
 	if len(examples) != 1 || examples[0].Match.Count != 2 || len(examples[0].Pins) != 3 {
 		t.Fatal(examples)
+	}
+	// Keep only two target tokens, repeated in both holdout partitions.
+	b.Complete = true
+	b.Refs = b.Refs[:2]
+	for i, pin := range a.Refs {
+		token := strings.TrimPrefix(b.Refs[i%2].Key, "profile/")
+		put(left, &a, pin.Key, fmt.Sprintf(`{"t":{"f":"%s"}}`, token))
+	}
+	repeated, err := m.Investigate(ctx, archive, snap(), "a", 2, policy, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repeated.Resolve(from, special); !errors.Is(err, ErrRepeated) {
+		t.Fatal(err, repeated.Discovery().Candidates)
 	}
 	for _, db := range []*kf.Engine{left, right, archive} {
 		if err := db.Close(); err != nil {
