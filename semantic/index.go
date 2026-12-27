@@ -203,14 +203,42 @@ func (w *Watch) Read(ctx context.Context, position string) (evidence.Source, sto
 
 // ReadLimit returns a whole selection or ErrRowLimit. Zero means unlimited.
 func (w *Watch) ReadLimit(ctx context.Context, position string, maxRows int) (evidence.Source, storage.ProbeStats, error) {
+	src, _, stats, err := w.ReadSince(ctx, position, maxRows, WatchStamp{})
+	return src, stats, err
+}
+
+// WatchStamp binds an in-process result to the source and cut position.
+// It is not a snapshot ID or an authorization to read an archive.
+type WatchStamp struct {
+	rows             storage.TermStamp
+	source, position string
+}
+
+func (s WatchStamp) Same(other WatchStamp) bool {
+	return s.rows.Same(other.rows) && s.source == other.source && s.position == other.position
+}
+
+// ReadSince omits the source only on a successful stamp.Same(prior).
+// Keep the returned stamp only after successfully consuming the new cut.
+func (w *Watch) ReadSince(ctx context.Context, position string, maxRows int, prior WatchStamp) (evidence.Source, WatchStamp, storage.ProbeStats, error) {
 	if w == nil || w.cursor == nil || !valid(position) {
-		return evidence.Source{}, storage.ProbeStats{}, belief.ErrInvalid
+		return evidence.Source{}, WatchStamp{}, storage.ProbeStats{}, belief.ErrInvalid
 	}
-	rows, stats, err := w.cursor.ReadLimit(ctx, maxRows)
+	if prior.source != w.index.source || prior.position != position {
+		prior = WatchStamp{}
+	}
+	rows, mark, stats, err := w.cursor.ReadSince(ctx, maxRows, prior.rows)
 	if err != nil {
-		return evidence.Source{}, stats, err
+		return evidence.Source{}, WatchStamp{}, stats, err
 	}
-	return w.index.bind(ctx, w.db, position, rows, stats)
+	if mark.Same(prior.rows) {
+		return evidence.Source{}, prior, stats, nil
+	}
+	src, stats, err := w.index.bind(ctx, w.db, position, rows, stats)
+	if err != nil {
+		return evidence.Source{}, WatchStamp{}, stats, err
+	}
+	return src, WatchStamp{mark, w.index.source, position}, stats, nil
 }
 
 func (i Index) bind(ctx context.Context, db evidence.Reader, position string, rows []storage.LogEntry, stats storage.ProbeStats) (evidence.Source, storage.ProbeStats, error) {

@@ -37,6 +37,7 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 	gate := make(chan struct{}, 1)
 	var last *evidence.Snapshot
 	var published []evidence.Ref
+	var committed semantic.WatchStamp
 	return a2a.Skill{ID: SkillID, Name: "Refresh selection", Description: "Refresh the configured selection for a fixed evidence scope. Returns a snapshot reference.", Tags: []string{"semantic", "evidence"},
 		Run: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var req request
@@ -49,16 +50,18 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			source, _, err := watch.ReadLimit(ctx, "selection", maxRows)
+			source, stamp, _, err := watch.ReadSince(ctx, "selection", maxRows, committed)
 			if errors.Is(err, semantic.ErrRowLimit) {
 				return nil, ErrTooManyRows
 			}
 			if err != nil {
 				return nil, err
 			}
-			// The watch and scope are fixed. Compare every ordered pin (including
-			// sequence and hash) after a fresh read, before serializing the manifest.
-			if last != nil && slices.Equal(source.Refs, published) {
+			// Another consumer may have refreshed this watch, or a previous
+			// publication may have failed. Only our committed stamp can
+			// authorize reuse without a full comparison of the ordered pins.
+			if last != nil && (stamp.Same(committed) || slices.Equal(source.Refs, published)) {
+				committed = stamp
 				return receipt{last.ID()}, ctx.Err()
 			}
 			refs, err := json.Marshal(source.Refs)
@@ -75,6 +78,7 @@ func Skill(watch *semantic.Watch, archive evidence.Archive, scope evidence.Scope
 			if err != nil {
 				return nil, err
 			}
+			committed = stamp
 			published = source.Refs
 			last = next
 			return receipt{next.ID()}, nil
