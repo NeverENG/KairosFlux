@@ -36,10 +36,11 @@ type Engine struct {
 	mu           sync.RWMutex
 
 	// flushCh 与 compactCh 是纯信号：值不携带信息，故用 struct{}。缓冲 1 + 非阻塞发送
-	// 使重复触发被合并为一次待处理信号。
-	flushCh   chan struct{}
-	compactCh chan struct{}
-	stopCh    chan struct{}
+	// 合并唤醒。独立累计成功发布次数，避免繁忙的合并线程漏掉后续工作。
+	flushCh        chan struct{}
+	compactCh      chan struct{}
+	compactPending atomic.Uint64
+	stopCh         chan struct{}
 
 	sst *SSTable
 
@@ -449,7 +450,7 @@ func (m *Engine) retireDirty(before uint64) {
 	}
 }
 
-func (m *Engine) flush(pressureOnly bool) {
+func (m *Engine) flush(pressureOnly bool) bool {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
 	// 步骤 1-2: 持锁进行交换（快速操作）
@@ -458,7 +459,7 @@ func (m *Engine) flush(pressureOnly bool) {
 	if m.dirty == nil {
 		if m.active.size == 0 || (pressureOnly && !m.credits.Waiting()) {
 			m.mu.Unlock()
-			return
+			return false
 		}
 		m.dirty = m.active
 		m.active = newSkipList(m.opts.SkipListMaxLevel, m.opts.SkipListP)
@@ -474,7 +475,7 @@ func (m *Engine) flush(pressureOnly bool) {
 	if err != nil {
 		slog.Error("flush error", "error", err)
 		m.StartFlush() // 重试；dirty 保留不丢数据，信用待重试成功后再释放
-		return
+		return false
 	}
 
 	m.mu.Lock()
@@ -484,18 +485,19 @@ func (m *Engine) flush(pressureOnly bool) {
 
 	m.credits.Release(freed) // 归还信用，唤醒被背压阻塞的写
 	slog.Debug("flush completed")
+	return true
 }
 
 func (m *Engine) FlushWorker() {
 	for {
 		select {
 		case <-m.flushCh:
-			m.Flush()
-			m.requestCompaction()
+			if m.flush(false) {
+				m.requestCompaction()
+			}
 		case <-m.credits.Pressure():
 			// 上一轮归还的额度可能已满足等待者，不要为旧信号再刷一张小表。
-			if m.credits.Waiting() {
-				m.flush(true)
+			if m.credits.Waiting() && m.flush(true) {
 				m.requestCompaction()
 			}
 		case <-m.stopCh:
@@ -591,6 +593,7 @@ func (m *Engine) FlushToSSTable(entries []LogEntry) error {
 }
 
 func (m *Engine) requestCompaction() {
+	m.compactPending.Add(1)
 	select {
 	case m.compactCh <- struct{}{}:
 	default:
@@ -601,7 +604,13 @@ func (m *Engine) ListenCompactCh() {
 	for {
 		select {
 		case <-m.compactCh:
-			m.compact(0, true)
+			// A notification may cover a burst. Bound retries by actual
+			// publications and release fileMu between rounds for retention.
+			for range m.compactPending.Swap(0) {
+				if !m.compact(0, true) {
+					break
+				}
+			}
 		case <-m.stopCh:
 			return
 		}
@@ -616,7 +625,8 @@ func (m *Engine) CompactSSTable(startLevel int) {
 // A flush signal is one unit of background work per level. A reopened
 // database can contain hundreds of bulk-loaded L0 files. Do not let a
 // single new write pin and rewrite all of them, or start a cascade on close.
-func (m *Engine) compact(startLevel int, background bool) {
+func (m *Engine) compact(startLevel int, background bool) bool {
+	progressed := false
 	m.fileMu.Lock()
 	defer m.fileMu.Unlock()
 
@@ -626,7 +636,7 @@ func (m *Engine) compact(startLevel int, background bool) {
 		if background {
 			select {
 			case <-m.stopCh:
-				return
+				return false
 			default:
 			}
 		}
@@ -648,6 +658,8 @@ func (m *Engine) compact(startLevel int, background bool) {
 			m.sst.DeleteSSTable(meta)
 		}
 
+		progressed = true
 		slog.Info("level compaction completed", "level", level)
 	}
+	return progressed
 }
