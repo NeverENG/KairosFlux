@@ -29,14 +29,19 @@ run_test() {
 }
 run_test base TestBuildExecutionFixture build
 grep 'terms=.*root=' "$out/build.log" >>"$out/results.txt"
-for round in {1..6}; do
-  export KF_EXECUTION_ROUND=$round
-  order=(base candidate)
-  if (( round % 2 == 0 )); then order=(candidate base); fi
-  for side in "${order[@]}"; do
-    run_test "$side" TestExecutionRound "$round-$side"
-    echo "round=$round side=$side" | tee -a "$out/results.txt"
-    grep 'agents=.*shared=' "$out/$round-$side.log" >>"$out/results.txt"
-    [[ $(grep -c 'agents=.*shared=' "$out/$round-$side.log") -eq 12 ]]
+for test in TestExecutionRound TestExecutionReopen; do
+  for round in {1..6}; do
+    export KF_EXECUTION_ROUND=$round
+    order=(base candidate)
+    if (( round % 2 == 0 )); then order=(candidate base); fi
+    for side in "${order[@]}"; do
+      log="$test-$round-$side"
+      run_test "$side" "$test" "$log"
+      echo "round=$round side=$side" | tee -a "$out/results.txt"
+      grep 'agents=.*shared=' "$out/$log.log" >>"$out/results.txt"
+      expected=12
+      if [[ "$test" == TestExecutionReopen ]]; then expected=3; fi
+      [[ $(grep -c 'agents=.*shared=' "$out/$log.log") -eq $expected ]]
+    done
   done
 done
