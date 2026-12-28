@@ -322,6 +322,19 @@ func (p *probe) capture(ctx context.Context, m *Engine, files []*SSTableMeta) ([
 	defer m.sst.mu.RUnlock()
 	p.view = m.termView()
 	metas := m.sst.Metas()
+	if n := len(p.partition); n > 0 {
+		local := make([]*SSTableMeta, 0, len(metas))
+		for _, meta := range metas {
+			if meta.MaxKeyKnown && bytes.Compare(meta.MaxKey, p.partition) < 0 {
+				continue
+			}
+			if len(meta.MinKey) >= n && bytes.Compare(meta.MinKey[:n], p.partition) > 0 {
+				continue
+			}
+			local = append(local, meta)
+		}
+		metas = local
+	}
 	if len(files) > 0 && !slices.Equal(files, metas) {
 		m.mu.RUnlock()
 		return nil, nil, nil
@@ -380,7 +393,7 @@ func (p *probe) capture(ctx context.Context, m *Engine, files []*SSTableMeta) ([
 // read order: a verified empty intersection remains empty regardless of
 // unread columns, and shadowed keys are handled by scanWithMatches.
 func (p *probe) masks(f io.ReaderAt, seed uint32, first int, out []uint64) bool {
-	if first == 0 {
+	if first == 0 || len(p.columns) == 0 {
 		p.columns = p.columns[:0]
 		p.want.columns(func(col int) { p.columns = append(p.columns, uint8(col)) })
 	}
@@ -419,6 +432,21 @@ func (p *probe) masks(f io.ReaderAt, seed uint32, first int, out []uint64) bool 
 		slices.SortFunc(p.columns, func(a, b uint8) int { return int(density[a]) - int(density[b]) })
 	}
 	return true
+}
+
+// LastKey is inclusive. The first block ending above the partition may
+// still contain its last few keys. Keep it and verify both boundary blocks.
+func partitionBlocks(blocks []BlockIndexEntry, prefix []byte) (int, int) {
+	n := len(prefix)
+	if n == 0 {
+		return 0, len(blocks)
+	}
+	lo := sort.Search(len(blocks), func(i int) bool { return bytes.Compare(blocks[i].LastKey, prefix) >= 0 })
+	hi := sort.Search(len(blocks), func(i int) bool {
+		k := blocks[i].LastKey
+		return bytes.Compare(k[:min(n, len(k))], prefix) > 0
+	})
+	return lo, min(hi+1, len(blocks))
 }
 
 func (p *probe) scan(ctx context.Context, t termTable, revision string) error {
@@ -483,24 +511,22 @@ func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision strin
 	}
 	var masks [stripeBlocks]uint64
 	indexed := false
-	for i := range blocks {
+	lo, hi := partitionBlocks(blocks, p.partition)
+	if p.anchors == nil {
+		p.stats.BlocksSkipped += len(blocks) - (hi - lo)
+	}
+	for i := lo; i < hi; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if p.anchors == nil && i%stripeBlocks == 0 {
+		if p.anchors == nil && (i == lo || i%stripeBlocks == 0) {
 			if len(prepared) != 0 {
 				stripe := &prepared[i/stripeBlocks]
 				indexed, masks = stripe.indexed, stripe.rows
 			} else {
-				indexed = p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
+				first := i - i%stripeBlocks
+				indexed = p.masks(f, seed, first, masks[:min(stripeBlocks, len(blocks)-first)])
 			}
-		}
-		// The previous last key bounds the next block from below. Mixed
-		// boundary blocks still require exact per-row prefix checks.
-		if n := len(p.partition); n > 0 && (bytes.Compare(blocks[i].LastKey, p.partition) < 0 ||
-			i > 0 && len(blocks[i-1].LastKey) >= n && bytes.Compare(blocks[i-1].LastKey[:n], p.partition) > 0) {
-			p.stats.BlocksSkipped++
-			continue
 		}
 		mask := masks[i%stripeBlocks]
 		if p.anchors != nil {

@@ -45,7 +45,7 @@ func (m *Engine) scanCandidates(ctx context.Context, p *probe, tables []termTabl
 				if ctx.Err() != nil {
 					return
 				}
-				window[i].read(ctx, batch[i], revision, p.want)
+				window[i].read(ctx, batch[i], revision, p.want, p.partition)
 			}
 		}
 		var wg sync.WaitGroup
@@ -70,7 +70,7 @@ func (m *Engine) scanCandidates(ctx context.Context, p *probe, tables []termTabl
 	return nil
 }
 
-func (plan *tableMatches) read(ctx context.Context, t termTable, revision string, want signature) {
+func (plan *tableMatches) read(ctx context.Context, t termTable, revision string, want signature, partition []byte) {
 	plan.stripes = plan.stripes[:0]
 	plan.bytes, plan.fallback = 0, 0
 	if t.index == nil {
@@ -92,7 +92,8 @@ func (plan *tableMatches) read(ctx context.Context, t termTable, revision string
 	}
 	local := probe{want: want}
 	seed := termSeed(t.path, revision)
-	for i := range plan.stripes {
+	lo, hi := partitionBlocks(t.index.entries, partition)
+	for i := lo / stripeBlocks; i*stripeBlocks < hi; i++ {
 		if ctx.Err() != nil {
 			return
 		}

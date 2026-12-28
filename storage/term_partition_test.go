@@ -83,3 +83,28 @@ func TestPartitionProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPartitionLateStripe(t *testing.T) {
+	p := wordIndex()
+	p.PartitionBytes = 2
+	p.Revision = "late/1"
+	db := NewEngine(Options{Dir: t.TempDir(), Projection: p, MaxCompactionSize: 100, MaxMemTableSize: 20000})
+	defer db.Close()
+	for j := range probeWindow {
+		rows := []LogEntry{entry(fmt.Sprintf("zz/%02d", j), "red")}
+		if j == 0 {
+			rows = nil
+			for i := range stripeBlocks*SSTableBlockSize + 9 {
+				rows = append(rows, entry(fmt.Sprintf("aa/%06d", i), "red"))
+			}
+			rows = append(rows, entry("zz/00", "red"))
+		}
+		if err := db.sst.WriteToSSTable(rows); err != nil {
+			t.Fatal(err)
+		}
+		got, stats, err := db.LookupTerms(t.Context(), p.Revision, "zz", "red")
+		if err != nil || len(got) != j+1 || stats.BlocksRead != j+1 || stats.FallbackBlocks != 0 || stats.BlocksSkipped != stripeBlocks {
+			t.Fatal(j, len(got), stats, err)
+		}
+	}
+}

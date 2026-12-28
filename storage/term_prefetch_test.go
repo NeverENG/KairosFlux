@@ -118,7 +118,7 @@ func TestTermPrefetchCancel(t *testing.T) {
 func TestTermPrefetchOversize(t *testing.T) {
 	plan := tableMatches{stripes: make([]stripeMatch, 1), bytes: 42, fallback: 1}
 	large := termTable{index: &blockIndex{entries: make([]BlockIndexEntry, maxPlannedStripes*stripeBlocks+1)}}
-	plan.read(t.Context(), large, "rev", signature{})
+	plan.read(t.Context(), large, "rev", signature{}, nil)
 	if len(plan.stripes) != 0 || plan.bytes != 0 || plan.fallback != 0 {
 		t.Fatal("reused stale stripe")
 	}
