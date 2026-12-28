@@ -91,7 +91,9 @@ func (c *column) hydrate(ctx context.Context, r *radix, d int, prefix [32]byte, 
 	return nil
 }
 
-func decodeDirectory(page *[]string, d, limit int) (*radix, error) {
+// One contiguous allocation per immutable directory. The number of
+// remaining tags gives each node its own slot, including empty links.
+func decodeDirectory(page *[]string, nodes []radix, d, limit int) (*radix, error) {
 	if len(*page) == 0 || d > 256 {
 		return nil, evidence.ErrEvidence
 	}
@@ -100,16 +102,17 @@ func decodeDirectory(page *[]string, d, limit int) (*radix, error) {
 	if tag == "" {
 		return nil, nil
 	}
+	r := &nodes[len(*page)]
 	if tag != ":" {
 		id, n, err := sizedLink(tag)
 		if err != nil || n == 0 || n > limit || n > pageCapacity && d%directoryBits != 0 {
 			return nil, evidence.ErrEvidence
 		}
-		return &radix{id: strings.TrimPrefix(id, "+"), size: n, cold: true}, nil
+		r.id, r.size, r.cold = strings.TrimPrefix(id, "+"), n, true
+		return r, nil
 	}
-	r := new(radix)
 	for b := range 2 {
-		child, err := decodeDirectory(page, d+1, limit-r.size)
+		child, err := decodeDirectory(page, nodes, d+1, limit-r.size)
 		if err != nil {
 			return nil, err
 		}

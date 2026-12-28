@@ -21,6 +21,8 @@ type answerBlock struct {
 type queryFamily struct {
 	*savedFamily
 	blocks [blockSlots]atomic.Pointer[answerBlock]
+	misses atomic.Uint64
+	active atomic.Pointer[coldBatch]
 }
 
 func decodeFamily(raw []byte) (*queryFamily, int64, error) {
@@ -49,6 +51,50 @@ func blockKey(path string, tokens []string) (key [32]byte) {
 	return key
 }
 
+// After eight consecutive all-miss batches, sample two adjacent batches
+// per sixteen. The first can populate an empty slot, the next can hit it.
+func (f *queryFamily) bypass() bool {
+	if f.misses.Load() < 8 {
+		return false
+	}
+	return f.misses.Add(1)%16 >= 2
+}
+
+// Only one batch per descriptor can own the cold path. Unrelated requests
+// never queue behind it. The digest includes any unaligned tail.
+type coldBatch struct {
+	key    [32]byte
+	done   chan struct{}
+	result []int
+}
+
+func (f *queryFamily) cold(ctx context.Context, key [32]byte, out []int, run func() error) error {
+	flight := &coldBatch{key: key, done: make(chan struct{})}
+	if !f.active.CompareAndSwap(nil, flight) {
+		if other := f.active.Load(); other != nil && other.key == key {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-other.done:
+				if other.result != nil {
+					copy(out, other.result)
+					return nil
+				}
+			}
+		}
+		return run()
+	}
+	defer func() { f.active.Store(nil); close(flight.done) }()
+	if err := run(); err != nil {
+		return err
+	}
+	flight.result = append([]int(nil), out...)
+	if f.misses.Load() < 8 {
+		f.misses.Add(1)
+	}
+	return nil
+}
+
 // Compact only the unresolved paths into the existing adaptive executor.
 // A collision replaces a hint, never a result for a different question.
 func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, error) {
@@ -59,7 +105,7 @@ func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, 
 		out[i] = n
 		return local.missed, err
 	}
-	if q.family == nil || c.reader == nil || len(tokens) < blockWidth {
+	if q.family == nil || c.reader == nil || len(tokens) < blockWidth || q.family.bypass() {
 		return out, q.pages.Execute(ctx, len(tokens), visit)
 	}
 	type miss struct {
@@ -81,14 +127,26 @@ func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, 
 		pending = append(pending, miss{i, key})
 	}
 	full := len(pending) * blockWidth
-	err := q.pages.Execute(ctx, full+len(tokens)-i, func(j int) (bool, error) {
-		if j >= full {
-			return visit(i + j - full)
+	if full == i {
+		err := q.family.cold(ctx, blockKey(c.field.Path, tokens), out, func() error {
+			return q.pages.Execute(ctx, len(tokens), visit)
+		})
+		if err != nil {
+			return nil, err
 		}
-		return visit(pending[j/blockWidth].start + j%blockWidth)
-	})
-	if err != nil {
-		return nil, err
+	} else {
+		if q.family.misses.Load() != 0 {
+			q.family.misses.Store(0)
+		}
+		err := q.pages.Execute(ctx, full+len(tokens)-i, func(j int) (bool, error) {
+			if j >= full {
+				return visit(i + j - full)
+			}
+			return visit(pending[j/blockWidth].start + j%blockWidth)
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, m := range pending {
 		b := &answerBlock{key: m.key, counts: [blockWidth]int(out[m.start : m.start+blockWidth])}

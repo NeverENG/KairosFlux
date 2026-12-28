@@ -55,12 +55,12 @@ func descriptor[T any](raw []byte) (*T, int64, error) {
 	return v, 512 + int64(len(raw))*12, nil
 }
 func decodeBranch(raw []byte) (*radix, int64, error) {
-	var page []string
+	page := make([]string, 0, min(127, bytes.Count(raw, []byte{','})+1))
 	if json.Unmarshal(raw, &page) != nil || len(page) < 3 || len(page) > 127 || page[0] != ":" {
 		return nil, 0, evidence.ErrEvidence
 	}
 	nodes := len(page)
-	r, err := decodeDirectory(&page, 0, int(^uint(0)>>1))
+	r, err := decodeDirectory(&page, make([]radix, nodes), 0, int(^uint(0)>>1))
 	if err != nil || len(page) != 0 {
 		return nil, 0, evidence.ErrEvidence
 	}
