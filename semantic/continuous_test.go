@@ -19,6 +19,7 @@ import (
 	"github.com/ChronoBrew/KairosFlux/profile/attribution"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 	"github.com/ChronoBrew/KairosFlux/skills/changes"
+	"github.com/ChronoBrew/KairosFlux/workplace"
 )
 
 func TestDiscoverAndReattribute(t *testing.T) { runDiscovery(t, false, false) }
@@ -30,8 +31,30 @@ func runDiscovery(t *testing.T, history, growth bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	files := replayCase{Dir: t.TempDir()}
-	journal := files.store(t, "journal", true)
-	base := datasetIn(t, journal, "", "")
+	db := files.store(t, "journal", true)
+	base := datasetIn(t, db, "", "")
+	var journal attribution.Journal = db
+	var active, other *workplace.Workplace
+	if growth {
+		var err error
+		active, err = workplace.Create(ctx, db, "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err = workplace.Create(ctx, db, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal = active.Archive()
+		var sources []evidence.Source
+		for _, cut := range base.Cuts() {
+			sources = append(sources, evidence.Source{Cut: cut, Reader: db})
+		}
+		base, err = active.Capture(ctx, base.Scope(), sources...)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	model := semantic.KV()
 	o, err := model.Ontology(base)
 	if err != nil {
@@ -144,7 +167,16 @@ func runDiscovery(t *testing.T, history, growth bool) {
 		discovery.History = []semantic.Subscription{sub(orders, oi, semantic.Filter{Template: "txn/*"})}
 		discovery.Events = nil
 	}
-	box := changes.Inbox{Store: files.store(t, "inbox", true), Subscription: "alerts"}
+	var box changes.Inbox
+	if growth {
+		id, err := active.SubscriptionID(f.Name, "alerts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box = changes.Inbox{Store: journal, Subscription: id}
+	} else {
+		box = changes.Inbox{Store: files.store(t, "inbox", true), Subscription: "alerts"}
+	}
 	source := changesServer(t, f.Bind(ctx, b, rules...), box.Subscription, 100)
 	skill, err := box.NotifySkill(source.Client(), source.URL, 100)
 	if err != nil {
@@ -307,6 +339,25 @@ func runDiscovery(t *testing.T, history, growth bool) {
 		}
 		if ok, err := f.Publish(ctx, seq, tr); ok || !errors.Is(err, attribution.ErrFeed) {
 			t.Fatal("roster rollback", ok, err)
+		}
+		foreign := attribution.Feed{Store: other.Archive(), Name: f.Name}
+		if n, _, err := foreign.Head(ctx); err != nil || n != 0 {
+			t.Fatal("foreign feed", n, err)
+		}
+		shadow := changes.Inbox{Store: other.Archive(), Subscription: box.Subscription}
+		if n, err := shadow.Head(ctx); err != nil || n != 0 {
+			t.Fatal("foreign inbox", n, err)
+		}
+		route, err := other.SubscriptionID(f.Name, "alerts")
+		if err != nil || route == box.Subscription {
+			t.Fatal("route collision", err)
+		}
+		notice := map[string]any{"subscription": route, "sequence": fmt.Sprint(seq), "checkpoint": id}
+		if err := a2a.Call(ctx, peer.Client(), peer.URL, changes.NotifySkillID, notice, &map[string]any{}); err == nil {
+			t.Fatal("accepted foreign notice")
+		}
+		if _, err := changes.Next(ctx, source.Client(), source.URL, route); err == nil {
+			t.Fatal("accepted foreign pull")
 		}
 		paidProof := check(48, semantic.Corroborated, profile.True).Proof
 		put(orders, "txn/added", `{"state":"void"}`)

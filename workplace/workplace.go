@@ -15,6 +15,7 @@ import (
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/evolution"
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
 type Store interface {
@@ -150,4 +151,17 @@ func (w *Workplace) Scope(local evidence.Scope) evidence.Scope {
 // granted by the caller, independent of where the resulting snapshot lives.
 func (w *Workplace) Capture(ctx context.Context, local evidence.Scope, sources ...evidence.Source) (*evidence.Snapshot, error) {
 	return evidence.Capture(ctx, w.archive, w.Scope(local), sources...)
+}
+
+// SubscriptionID is a stable routing name for one stream and consumer.
+// Pass the publisher's result to both peers. It confers no authorization.
+func (w *Workplace) SubscriptionID(stream, consumer string) (string, error) {
+	if !valid(stream) || !valid(consumer) {
+		return "", ErrInvalid
+	}
+	data, err := json.Marshal([3]string{w.info.ID, stream, consumer})
+	if err != nil {
+		return "", err
+	}
+	return "workplace/v1/" + temporal.HashPayload(data), nil
 }
