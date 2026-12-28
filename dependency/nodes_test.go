@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -47,8 +48,8 @@ func TestPagedBranchPropagation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran(t, r, "x", "route")
-	for i := range g.nodes {
-		shared := &g.nodes[i][0] == &next.nodes[i][0]
+	for i := range 4 {
+		shared := &g.nodes.page(i)[0] == &next.nodes.page(i)[0]
 		if shared != (i == 1 || i == 3) {
 			t.Fatal("wrong page shared", i)
 		}
@@ -131,5 +132,26 @@ func TestPagedAbort(t *testing.T) {
 		if v, ok := g.Get(strconv.Itoa(i), "v"); !ok || len(v) != 0 {
 			t.Fatal("mutated original page", i)
 		}
+	}
+}
+
+func TestSparseBlockIsolation(t *testing.T) {
+	n := 3*nodesPerPage*pagesPerBlock + 1
+	src := newNodePages(n)
+	dst := slices.Clone(src)
+	last := -1
+	for _, page := range []int{0, pagesPerBlock - 1, 2 * pagesPerBlock, 3 * pagesPerBlock} {
+		dst.detach(page, last)
+		dst.set(page*nodesPerPage, node{Values: Fields{"v": {1}}})
+		last = page
+	}
+	for i := range n {
+		changed := i == 0 || i == (pagesPerBlock-1)*nodesPerPage || i == 2*pagesPerBlock*nodesPerPage || i == n-1
+		if src.at(i).Values != nil || (dst.at(i).Values != nil) != changed {
+			t.Fatal(i)
+		}
+	}
+	if &src[1][0] != &dst[1][0] || &src[0][0] == &dst[0][0] {
+		t.Fatal("directory sharing")
 	}
 }

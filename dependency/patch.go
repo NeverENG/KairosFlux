@@ -27,7 +27,10 @@ var projectionSeed = maphash.MakeSeed()
 
 func newProjections(size int) projections {
 	n := 1
-	for n < 256 && n*64 < size {
+	// Beyond 16K aliases, grow more slowly: a patch copies both the
+	// directory and each touched bucket. Bound a million-key bucket to
+	// roughly 500 aliases without making small graphs pay for a wide root.
+	for n < 2048 && (n < 256 && n*64 < size || n*512 < size) {
 		n *= 2
 	}
 	return make(projections, n)

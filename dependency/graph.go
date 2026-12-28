@@ -263,7 +263,7 @@ func (g *Graph) propagate(ctx context.Context, f facts, delta *ProjectionDelta) 
 		old := g.nodes.at(i)
 		page := i / nodesPerPage
 		if page != writable {
-			next.nodes[page] = slices.Clone(g.nodes[page])
+			next.nodes.detach(page, writable)
 			writable = page
 		}
 		next.nodes.set(i, n)

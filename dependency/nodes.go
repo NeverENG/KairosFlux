@@ -1,21 +1,37 @@
 package dependency
 
-// One page holds about 2 KiB of node headers on a 64-bit machine. Fields
-// and read sets are immutable, so copying a header can share both payloads.
-const nodesPerPage = 64
+import "slices"
 
-type nodePages [][]node
+// Each leaf holds about 2 KiB of headers. The second level caps the
+// directory copied for a sparse update to 128 page pointers per block.
+const nodesPerPage = 64
+const pagesPerBlock = 128
+
+type nodePages [][][]node
 
 func newNodePages(n int) nodePages {
-	pages := make(nodePages, (n+nodesPerPage-1)/nodesPerPage)
-	for i := range pages {
-		// Allocate pages independently. One shared page must not retain all the
-		// superseded values of a previous branch.
-		pages[i] = make([]node, min(nodesPerPage, n-i*nodesPerPage))
+	count := (n + nodesPerPage - 1) / nodesPerPage
+	pages := make(nodePages, (count+pagesPerBlock-1)/pagesPerBlock)
+	for block := range pages {
+		pages[block] = make([][]node, min(pagesPerBlock, count-block*pagesPerBlock))
+		for j := range pages[block] {
+			pages[block][j] = make([]node, min(nodesPerPage, n))
+			n -= len(pages[block][j])
+		}
 	}
 	return pages
 }
 
-func (p nodePages) at(i int) node { return p[i/nodesPerPage][i%nodesPerPage] }
+func (p nodePages) page(i int) []node { return p[i/pagesPerBlock][i%pagesPerBlock] }
+func (p nodePages) at(i int) node     { return p.page(i / nodesPerPage)[i%nodesPerPage] }
+func (p nodePages) set(i int, n node) { p.page(i / nodesPerPage)[i%nodesPerPage] = n }
 
-func (p nodePages) set(i int, n node) { p[i/nodesPerPage][i%nodesPerPage] = n }
+// The root is already private. Topological order ensures that each block
+// and page is detached at most once, even with sparse downstream edges.
+func (p nodePages) detach(page, previous int) {
+	block := page / pagesPerBlock
+	if previous < 0 || previous/pagesPerBlock != block {
+		p[block] = slices.Clone(p[block])
+	}
+	p[block][page%pagesPerBlock] = slices.Clone(p.page(page))
+}
