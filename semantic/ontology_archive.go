@@ -16,7 +16,8 @@ const ontologyPrefix = "kf:ontology:v1:"
 
 type obligation struct {
 	Capability
-	Verified bool
+	Verified   bool
+	PerBinding bool `json:",omitempty"`
 }
 type vocabulary struct {
 	Base, Revision string
@@ -35,7 +36,7 @@ func (o Ontology) Save(ctx context.Context, a evidence.Archive) (string, error) 
 	v := vocabulary{Base: o.base.ID(), Revision: o.model.Revision}
 	for _, k := range o.ordered() {
 		e := o.entries[k]
-		v.Sources = append(v.Sources, obligation{e.cap, e.path != nil})
+		v.Sources = append(v.Sources, obligation{e.cap, e.path != nil, e.perBinding})
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -81,7 +82,7 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 			return Ontology{}, ErrCutMismatch
 		}
 		if !e.Verified {
-			o.entries[k] = observation{cap: e.Capability}
+			o.entries[k] = observation{cap: e.Capability, perBinding: e.PerBinding}
 			continue
 		}
 		study, err := m.Open(ctx, archives[e.Domain], e.StudyID)
@@ -92,6 +93,9 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 		if err != nil {
 			return Ontology{}, err
 		}
+		row := o.entries[k]
+		row.perBinding = e.PerBinding
+		o.entries[k] = row
 	}
 	return o, nil
 }

@@ -23,9 +23,10 @@ type slot struct {
 	domain string
 }
 type observation struct {
-	cap      Capability
-	snapshot string
-	path     *alignment
+	cap        Capability
+	snapshot   string
+	path       *alignment
+	perBinding bool
 }
 
 // Term separates witnessed field paths from outstanding evidence requests.
@@ -106,7 +107,7 @@ func (o Ontology) observe(ctx context.Context, c Capability, s Study) (Ontology,
 		return o, err
 	}
 	o.entries = maps.Clone(o.entries)
-	o.entries[slot{c.Predicate(), c.Domain}] = observation{c, s.snapshot.ID(), &path}
+	o.entries[slot{c.Predicate(), c.Domain}] = observation{cap: c, snapshot: s.snapshot.ID(), path: &path}
 	return o, nil
 }
 
@@ -159,9 +160,16 @@ func reconcile(p Predicate, pin evidence.Ref, rows []observation) Identity {
 		if !ok {
 			continue
 		}
-		id.Evidence = append(id.Evidence, Attestation{e.snapshot, copyConcept(e.path.Concept), proof})
+		concept := e.path.Concept
+		if e.perBinding {
+			concept.Collision = e.path.collisions[pin]
+			if concept.Collision == nil {
+				concept.Collision = e.path.collisions[target]
+			}
+		}
+		id.Evidence = append(id.Evidence, Attestation{e.snapshot, copyConcept(concept), proof})
 		hashes[proof.Bridge.PayloadHash] = true
-		if e.path.Collision != nil || proof.Left != pin || proof.Right != target {
+		if concept.Collision != nil || proof.Left != pin || proof.Right != target {
 			id.State = Conflicting
 		}
 	}
@@ -209,7 +217,7 @@ func (o Ontology) ChangedRoles(previous Ontology) map[Predicate]bool {
 	baseChanged := o.SnapshotID() != previous.SnapshotID()
 	for k, e := range o.entries {
 		old, ok := previous.entries[k]
-		if baseChanged || !ok || e.cap != old.cap || e.snapshot != old.snapshot || (e.path == nil) != (old.path == nil) {
+		if baseChanged || !ok || e.cap != old.cap || e.perBinding != old.perBinding || e.snapshot != old.snapshot || (e.path == nil) != (old.path == nil) {
 			mark(k.Predicate)
 		}
 	}

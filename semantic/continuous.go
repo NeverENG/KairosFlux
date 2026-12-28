@@ -20,6 +20,9 @@ type Authority struct {
 	MinDistinct int
 	Policy      belief.Policy
 	Budget      int
+	// PerBinding permits independent, uncontested pairs even when a different
+	// endpoint collides. Default false requires a globally one-to-one path.
+	PerBinding bool
 }
 
 // Discovery follows current membership. All inputs are sampled before the
@@ -112,7 +115,8 @@ func (o Ontology) reinvestigate(ctx context.Context, a Authority, source evidenc
 		Selection           string
 		MinDistinct, Budget int
 		Policy              belief.Policy
-	}{source.Position, a.MinDistinct, a.Budget, a.Policy})
+		PerBinding          bool
+	}{source.Position, a.MinDistinct, a.Budget, a.Policy, a.PerBinding})
 	if err != nil {
 		return o, err
 	}
@@ -146,8 +150,14 @@ func (o Ontology) reinvestigate(ctx context.Context, a Authority, source evidenc
 		// Preserve the obligation even when no path survives. Dropping a
 		// dissenting source could silently promote the remaining observations.
 		o.entries = maps.Clone(o.entries)
-		o.entries[k] = observation{cap: c}
+		o.entries[k] = observation{cap: c, perBinding: a.PerBinding}
 		return o, nil
 	}
-	return revised, err
+	if err != nil {
+		return o, err
+	}
+	row := revised.entries[k]
+	row.perBinding = a.PerBinding
+	revised.entries[k] = row
+	return revised, nil
 }

@@ -46,7 +46,7 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		return s
 	}
 	authority := func(s semantic.Subscription) semantic.Authority {
-		return semantic.Authority{Family: s, Role: payer, MinDistinct: 5, Policy: belief.Policy{MinDiscovery: 5, MinValidation: 3}, Budget: 4}
+		return semantic.Authority{Family: s, Role: payer, PerBinding: true, MinDistinct: 5, Policy: belief.Policy{MinDiscovery: 5, MinValidation: 3}, Budget: 4}
 	}
 	discovery := semantic.Discovery{
 		Events: []semantic.Subscription{sub(orders, oi, semantic.Filter{Template: "txn/*", Equal: map[string]string{"value/state": "paid"}})},
@@ -182,7 +182,11 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		}
 		original := check(0, semantic.Corroborated, profile.True)
 		put(billing, "bill#800", `{"party":"M0","debit":"X899"}`)
-		await()
+		if r := await(); len(r.Withdrawn) != 2 {
+			t.Fatalf("wrong conflict radius: %v", r.Withdrawn)
+		}
+		check(1, semantic.Conflicting, "")
+		check(2, semantic.Corroborated, profile.Unknown)
 		if c := check(0, semantic.Conflicting, ""); c.Withdrawn != original.Proof {
 			t.Fatal(c)
 		}
@@ -228,6 +232,15 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		t.Fatal(c)
 	}
 	put(orders, "txn/new", paid)
+	await()
+	last := check(1, semantic.Corroborated, profile.True)
+	// Loss of a required bridge field must not leave a verified path active.
+	put(billing, "bill#799", `{"party":"M1"}`)
+	await()
+	if c := check(1, semantic.Pending, ""); c.Withdrawn != last.Proof {
+		t.Fatal(c)
+	}
+	put(billing, "bill#799", `{"party":"M1","debit":"X900"}`)
 	await()
 	check(1, semantic.Corroborated, profile.True)
 }

@@ -95,6 +95,9 @@ type Collision struct{ First, Second Binding }
 type alignment struct {
 	Concept
 	byLeft, byRight map[evidence.Ref]Binding
+	// Keep a concrete counterexample per ambiguous endpoint. Concept.Collision
+	// still describes the first violation for whole-path consumers.
+	collisions map[evidence.Ref]*Collision
 }
 
 // Concepts returns all verified paths in deterministic order. A collision
@@ -171,6 +174,20 @@ func (s Study) align(ctx context.Context, left, right Family) ([]alignment, erro
 	return paths, nil
 }
 
+func (a *alignment) collide(endpoint evidence.Ref, first, second Binding) {
+	if a.collisions[endpoint] != nil {
+		return
+	}
+	if a.collisions == nil {
+		a.collisions = make(map[evidence.Ref]*Collision)
+	}
+	c := &Collision{first, second}
+	a.collisions[endpoint] = c
+	if a.Collision == nil {
+		a.Collision = c
+	}
+}
+
 func join(ctx context.Context, keys []string, l, r *Finding) (alignment, error) {
 	p := alignment{Concept: Concept{Left: l.Candidate.Relation, Right: r.Candidate.Relation, LeftBelief: l.Belief.ID(), RightBelief: r.Belief.ID()}, byLeft: map[evidence.Ref]Binding{}, byRight: map[evidence.Ref]Binding{}}
 	type pair struct{ left, right evidence.Ref }
@@ -191,11 +208,11 @@ func join(ctx context.Context, keys []string, l, r *Finding) (alignment, error) 
 		p.Rows++
 		id := pair{row.Left, row.Right}
 		training[id] = training[id] || !a.Validation
-		if first, ok := p.byLeft[row.Left]; ok && first.Right != row.Right && p.Collision == nil {
-			p.Collision = &Collision{first, row}
+		if first, ok := p.byLeft[row.Left]; ok && first.Right != row.Right {
+			p.collide(row.Left, first, row)
 		}
-		if first, ok := p.byRight[row.Right]; ok && first.Left != row.Left && p.Collision == nil {
-			p.Collision = &Collision{first, row}
+		if first, ok := p.byRight[row.Right]; ok && first.Left != row.Left {
+			p.collide(row.Right, first, row)
 		}
 		p.byLeft[row.Left] = row
 		p.byRight[row.Right] = row
