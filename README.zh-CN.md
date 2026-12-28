@@ -57,6 +57,7 @@ QuantBrew（Rust）───┘                                      │
 | 能力 | 当前范围 |
 | --- | --- |
 | 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
+| [单并发尾延迟与混合压测](docs/reports/2026-12-28-mixed-execution.md) | 千万词项六轮配对，分别测量单并发、持续写入和后台合并期间的调查 P99。 |
 | [调查路径规划与共享求证](docs/proposals/023-shared-investigation.md) | 在固定授权范围内复用已验证的证据，独立判断每个问题。[A2A 与千万词项对照](docs/reports/2026-12-28-shared-investigation.md) · [低复用与冷启动六轮实测](docs/reports/2026-12-28-adaptive-execution.md) |
 | [语义缓冲池与自适应批读](docs/proposals/022-semantic-buffer-pool.md) | 同一代批读，跨代共享未变化统计页。[千万词项并发对照](docs/reports/2026-12-28-semantic-buffer.md) |
 | [持久化可达性与按需语义存储](docs/proposals/021-persistent-reachability.md) | 恢复检查点后追赶目录变更，按路径读取词频。[千万词项冷启动对照](docs/reports/2026-12-28-lazy-recovery.md) |
