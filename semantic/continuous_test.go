@@ -13,6 +13,7 @@ import (
 	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/a2a"
 	"github.com/ChronoBrew/KairosFlux/belief"
+	"github.com/ChronoBrew/KairosFlux/dependency"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/profile"
 	"github.com/ChronoBrew/KairosFlux/profile/attribution"
@@ -20,10 +21,12 @@ import (
 	"github.com/ChronoBrew/KairosFlux/skills/changes"
 )
 
-func TestDiscoverAndReattribute(t *testing.T) { runDiscovery(t, false) }
-func TestUnseenOrderHistory(t *testing.T)     { runDiscovery(t, true) }
+func TestDiscoverAndReattribute(t *testing.T) { runDiscovery(t, false, false) }
+func TestUnseenOrderHistory(t *testing.T)     { runDiscovery(t, true, false) }
 
-func runDiscovery(t *testing.T, history bool) {
+func TestDiscoverNewMember(t *testing.T) { runDiscovery(t, false, true) }
+
+func runDiscovery(t *testing.T, history, growth bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	files := replayCase{Dir: t.TempDir()}
@@ -66,11 +69,17 @@ func runDiscovery(t *testing.T, history bool) {
 	}
 	accounts := base.Sources()[account.Source]
 	def := profile.Definition{Revision: "payments/auto-v1", Steps: []string{"paid"}, Decode: func(data []byte) (profile.Event, error) {
-		var row struct{ Account, Item, State string }
+		var row struct {
+			Account, Item, State string
+			Target               *evidence.Ref
+		}
 		if err := json.Unmarshal(data, &row); err != nil {
 			return profile.Event{}, err
 		}
 		ref, ok := accounts.Lookup(row.Account)
+		if row.Target != nil {
+			ref, ok = *row.Target, true
+		}
 		if !ok {
 			return profile.Event{}, semantic.ErrUnverified
 		}
@@ -91,7 +100,30 @@ func runDiscovery(t *testing.T, history bool) {
 	}
 	var calls int
 	rules := replayRules(&calls)
-	tr, err := attribution.Track(ctx, x, o, queries, rules...)
+	var roster *attribution.Roster
+	var tr *attribution.Tracker
+	var members, ledger *kf.Engine
+	if growth {
+		var mi, ai semantic.Index
+		members, mi = liveSource(t, member.Source)
+		ledger, ai = liveSource(t, account.Source)
+		datasetIn(t, members, "", "")
+		datasetIn(t, ledger, "", "")
+		discovery.Endpoints = []semantic.Subscription{sub(members, mi, semantic.Filter{Template: member.Template}), sub(ledger, ai, semantic.Filter{Template: account.Template})}
+		roster = &attribution.Roster{Audience: audience, Revision: "pay/1", Eval: func(_ context.Context, alias string, v *dependency.View) (dependency.Fields, error) {
+			fields := dependency.Fields{}
+			for _, k := range []string{"state", "value", "proof"} {
+				if data, ok := v.Projected(alias, k); ok {
+					fields[k] = data
+				}
+			}
+			return fields, nil
+		}}
+		rules = nil
+		tr, err = roster.Track(ctx, x, o)
+	} else {
+		tr, err = attribution.Track(ctx, x, o, queries, rules...)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +132,7 @@ func runDiscovery(t *testing.T, history bool) {
 		t.Fatal(err)
 	}
 	f := attribution.Feed{Store: journal, Name: "book/auto"}
-	b := attribution.Bindings{Model: model, Definition: def, Studies: map[string]evidence.Archive{"billing": journal, "registry": journal}}
+	b := attribution.Bindings{Roster: roster, Model: model, Definition: def, Studies: map[string]evidence.Archive{"billing": journal, "registry": journal}}
 	commits := make(chan attribution.Report, 20)
 	plan := attribution.Plan{Seed: seed, Bindings: b, Discovery: &discovery, Rules: rules, Committed: func(_ uint64, r attribution.Report) { commits <- r }}
 	bad := discovery
@@ -193,6 +225,33 @@ func runDiscovery(t *testing.T, history bool) {
 			t.Fatal(r)
 		}
 		original := check(0, semantic.Corroborated, profile.True)
+		if growth {
+			put(members, "m:M48", "{}")
+			await()
+			check(48, semantic.Pending, "")
+			put(ledger, "acct/X852", "{}")
+			await()
+			put(registry, "entry/148", `{"principal":"M48","ref":{"code":"X852"}}`)
+			await()
+			if c, _, err := box.Lookup(ctx, seq, "payer/48"); err != nil || c != nil && c.State == semantic.Corroborated {
+				t.Fatal("single authority credited payment", c, err)
+			}
+			put(billing, "bill#752", `{"party":"M48","debit":"X852"}`)
+			await()
+			check(48, semantic.Corroborated, profile.Unknown)
+			ref := evidence.Pin("acct/X852", 1, []byte("{}"))
+			ref.Source = account.Source
+			data, err := json.Marshal(map[string]any{"target": ref, "item": "book", "state": "paid"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(orders, "txn/added", string(data))
+			if r := await(); r.Rechecked != 1 || r.Dependencies.Reused != 48 {
+				t.Fatal(r)
+			}
+			check(48, semantic.Corroborated, profile.True)
+			return
+		}
 		put(billing, "bill#800", `{"party":"M0","debit":"X899"}`)
 		if r := await(); len(r.Withdrawn) != 2 || r.Rechecked != 2 || r.Dependencies.Reused != 46 {
 			t.Fatalf("wrong conflict radius: %v", r.Withdrawn)
@@ -234,6 +293,43 @@ func runDiscovery(t *testing.T, history bool) {
 		check(0, semantic.Corroborated, profile.Unknown)
 		check(1, semantic.Corroborated, profile.True)
 	}()
+	if growth {
+		_, id, err := f.Head(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrong := *roster
+		wrong.Revision = "pay/2"
+		changed := b
+		changed.Roster = &wrong
+		if _, err := attribution.Restore(ctx, journal, id, changed); !errors.Is(err, attribution.ErrFeed) {
+			t.Fatal("accepted changed roster policy", err)
+		}
+		if ok, err := f.Publish(ctx, seq, tr); ok || !errors.Is(err, attribution.ErrFeed) {
+			t.Fatal("roster rollback", ok, err)
+		}
+		paidProof := check(48, semantic.Corroborated, profile.True).Proof
+		put(orders, "txn/added", `{"state":"void"}`)
+		plan.Seed = ""
+		finished = make(chan struct{})
+		func() {
+			defer start()()
+			if r := await(); r.Rechecked != 1 || r.Dependencies.Reused != 48 {
+				t.Fatal(r)
+			}
+			if c := check(48, semantic.Corroborated, profile.Unknown); c.Withdrawn != paidProof {
+				t.Fatal(c)
+			}
+		}()
+		put(members, "m:M48", `{"changed":true}`)
+		if err := f.Evolve(ctx, plan); !errors.Is(err, semantic.ErrCutMismatch) {
+			t.Fatal(err)
+		}
+		if n, _, err := f.Head(ctx); n != seq || err != nil {
+			t.Fatal(n, err)
+		}
+		return
+	}
 	if history {
 		// None of these revisions was observable live. The index only shows
 		// version three. Reconstruct both transitions and check the A2A proof.

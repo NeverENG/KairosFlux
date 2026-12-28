@@ -23,13 +23,14 @@ type Query struct {
 // with the rules that consumed them. Each alias has a state. Only corroborated
 // identities expose target (JSON evidence.Ref), value, complete and proof.
 type Tracker struct {
-	index     *profile.Index
-	ontology  semantic.Ontology
-	queries   map[string]Query
-	members   map[semantic.Predicate]map[string]objects
-	routes    map[string]objects
-	graph     *dependency.Graph
-	ruleCount int
+	roster, root, parent string
+	index                *profile.Index
+	ontology             semantic.Ontology
+	queries              map[string]Query
+	members              map[semantic.Predicate]map[string]objects
+	routes               map[string]objects
+	graph                *dependency.Graph
+	ruleCount            int
 }
 
 func (t *Tracker) Graph() *dependency.Graph { return t.graph }
@@ -96,10 +97,10 @@ func (t *Tracker) Refresh(ctx context.Context, o semantic.Ontology, events *evid
 	if err := ctx.Err(); err != nil {
 		return nil, Report{}, err
 	}
-	if o.Scope() != t.index.Scope() {
+	if o.Scope() != t.index.Scope() || (t.root != "" && o.SnapshotID() != t.ontology.SnapshotID()) {
 		return nil, Report{}, semantic.ErrCutMismatch
 	}
-	next := &Tracker{index: t.index, ontology: o, queries: t.queries, ruleCount: t.ruleCount}
+	next := &Tracker{roster: t.roster, root: t.root, index: t.index, ontology: o, queries: t.queries, ruleCount: t.ruleCount}
 	id := t.index.SnapshotID()
 	r := Report{Profile: profile.Report{Before: id, After: id}}
 	if events != nil && events.ID() != id {

@@ -10,8 +10,8 @@ import (
 )
 
 // Audience expands one role and object over the authorized endpoint family.
-// Alias supplies the stable name safe to share with subscribers. The result
-// belongs to the seed contract; changing membership requires a new feed.
+// Alias supplies the stable name safe to share with subscribers. Track fixes the
+// resulting queries at seed time. Use Roster.Track for growing membership.
 type Audience struct {
 	Role   semantic.Predicate
 	Object string

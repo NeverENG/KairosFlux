@@ -50,7 +50,14 @@ func (f Feed) Evolve(ctx context.Context, p Plan) error {
 		return err
 	}
 	publish := func(ctx context.Context, ontology semantic.Ontology, events *evidence.Snapshot) error {
-		next, report, err := current.Refresh(ctx, ontology, events)
+		var next *Tracker
+		var report Report
+		var err error
+		if r := p.Bindings.Roster; r != nil && current.ontology.SnapshotID() != ontology.SnapshotID() {
+			next, report, err = current.grow(ctx, *r, ontology, events)
+		} else {
+			next, report, err = current.Refresh(ctx, ontology, events)
+		}
 		if err != nil {
 			return err
 		}
@@ -73,7 +80,18 @@ func (f Feed) Evolve(ctx context.Context, p Plan) error {
 	}
 	snapshot := current.index.Snapshot()
 	if p.Discovery != nil {
-		return p.Discovery.Follow(ctx, current.Ontology(), snapshot, archive, p.Bindings.Studies, publish)
+		d := *p.Discovery
+		if len(d.Endpoints) > 0 {
+			d.EndpointArchive = f.Store
+			if p.Bindings.Base != nil {
+				var ok bool
+				d.EndpointArchive, ok = p.Bindings.Base.(evidence.Archive)
+				if !ok {
+					return profile.ErrInvalidInput
+				}
+			}
+		}
+		return d.Follow(ctx, current.Ontology(), snapshot, archive, p.Bindings.Studies, publish)
 	}
 	return evolution.Follow(ctx, snapshot, archive, p.Inputs, func(ctx context.Context, events *evidence.Snapshot) error {
 		return publish(ctx, current.Ontology(), events)

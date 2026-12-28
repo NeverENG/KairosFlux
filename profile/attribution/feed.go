@@ -32,6 +32,7 @@ var ErrFeed = errors.New("attribution: inconsistent subscription history")
 
 type publication struct {
 	Contract, Previous, Checkpoint string
+	Base                           string `json:",omitempty"`
 }
 
 func (f Feed) key() string {
@@ -84,6 +85,9 @@ func (f Feed) Head(ctx context.Context) (uint64, string, error) {
 
 // Both sides of a handoff must be interpretable by one authorized reader.
 func (t *Tracker) contractID() string {
+	if t.root != "" {
+		return temporal.HashPayload([]byte("roster/v1/" + t.root + t.roster))
+	}
 	raw, _ := json.Marshal(struct {
 		Scope                    evidence.Scope
 		Queries                  map[string]Query
@@ -105,9 +109,15 @@ func (f Feed) Publish(ctx context.Context, expected uint64, t *Tracker) (bool, e
 		return false, err
 	}
 	p := publication{Contract: t.contractID()}
+	if t.root != "" {
+		p.Base = t.ontology.SnapshotID()
+	}
 	if expected != 0 {
 		last, err := unpack(v)
 		if err != nil || last.Contract != p.Contract {
+			return false, ErrFeed
+		}
+		if p.Base != last.Base && (t.parent == "" || t.parent != last.Base) {
 			return false, ErrFeed
 		}
 		p.Previous = last.Checkpoint
@@ -256,6 +266,9 @@ func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []de
 	if err != nil {
 		return nil, err
 	}
+	if next.root != "" && next.ontology.SnapshotID() != p.Base {
+		return nil, ErrFeed
+	}
 	d := &Delivery{Tracker: next}
 	if p.Previous == p.Checkpoint {
 		w.remember(ctx, transition{key: p, previous: next, result: d})
@@ -267,6 +280,9 @@ func (f Feed) resolve(ctx context.Context, p publication, b Bindings, rules []de
 		if err != nil {
 			return nil, err
 		}
+	}
+	if prev != nil && next.root != "" && !next.includes(prev) {
+		return nil, ErrFeed
 	}
 	var report Report
 	for alias := range next.queries {

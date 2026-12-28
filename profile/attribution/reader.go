@@ -45,6 +45,10 @@ func (f Feed) Bind(access context.Context, b Bindings, rules ...dependency.Rule)
 }
 
 func (f Feed) bind(access context.Context, window *recentPair, b Bindings, rules []dependency.Rule) *FeedReader {
+	if b.Roster != nil {
+		r := *b.Roster
+		b.Roster = &r
+	}
 	b.Studies = maps.Clone(b.Studies)
 	b.Definition.Steps = slices.Clone(b.Definition.Steps)
 	rules = slices.Clone(rules)

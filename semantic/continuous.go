@@ -29,7 +29,10 @@ type Authority struct {
 // Discovery follows current membership. All inputs are sampled before the
 // initial presentation, so bootstrap never exposes an unverified seed.
 type Discovery struct {
-	Events []Subscription
+	// Endpoints are opt-in complete, append-only family dictionaries.
+	Endpoints       []Subscription
+	EndpointArchive evidence.Archive
+	Events          []Subscription
 	// History discovers keys by stable KV family and consumes every version.
 	// The event decoder must handle non-matching states such as cancellations.
 	History     []Subscription
@@ -37,7 +40,7 @@ type Discovery struct {
 }
 
 // Follow presents the event and identity views together. Each domain has a
-// separate archive of immutable studies. The endpoint dictionary stays fixed.
+// separate archive of immutable studies. Endpoint growth requires every active authority.
 func (d Discovery) Follow(ctx context.Context, initial Ontology, events *evidence.Snapshot, archive evidence.Archive, studies map[string]evidence.Archive, accept func(context.Context, Ontology, *evidence.Snapshot) error) error {
 	if initial.base == nil || events == nil || events.Scope() != initial.Scope() || archive == nil || accept == nil {
 		return evidence.ErrInvalid
@@ -69,9 +72,22 @@ func (d Discovery) Follow(ctx context.Context, initial Ontology, events *evidenc
 		}
 		subs = append(subs, a.Family)
 	}
+	endpointStart := len(subs)
+	if len(d.Endpoints) > 0 && d.EndpointArchive == nil {
+		return evidence.ErrInvalid
+	}
+	for _, s := range d.Endpoints {
+		if !s.familyOnly || s.watch.index.model.Revision != initial.model.Revision {
+			return ErrCutMismatch
+		}
+		subs = append(subs, s)
+	}
 	current := initial
 	return Observe(ctx, subs, func(ctx context.Context, rows []evidence.Source) error {
-		next := current
+		next, err := current.extend(ctx, d.EndpointArchive, rows[endpointStart:], authorities)
+		if err != nil {
+			return err
+		}
 		for i, a := range authorities {
 			src := rows[eventEnd+i]
 			var err error
