@@ -25,6 +25,7 @@ type catalogStore struct {
 	interrupt    bool
 	hideSurvey   bool
 	familyWrites atomic.Int64
+	reads        atomic.Int64
 }
 
 func (d *catalogStore) PutVersionedIf(k string, seq uint64, raw []byte, at int64, source string, version uint32) (uint64, bool, error) {
@@ -39,6 +40,7 @@ func (d *catalogStore) PutVersionedIf(k string, seq uint64, raw []byte, at int64
 }
 
 func (d *catalogStore) GetVersion(key string, seq uint64) (evidence.Version, bool, error) {
+	d.reads.Add(1)
 	if d.hideSurvey && strings.Contains(key, "kf:survey:v1:") {
 		return evidence.Version{}, false, nil
 	}
@@ -165,13 +167,26 @@ func TestPersistentCatalog(t *testing.T) {
 		t.Helper()
 		decode.Store(0)
 		eval.Store(0)
+		browser := p
+		browser.Rules = nil
+		db.reads.Store(0)
 		start := time.Now()
+		view, version, err := layout.ReadCatalog(ctx, w, browser)
+		peek := time.Since(start)
+		if err != nil || version != gen || db.reads.Load() != 1 {
+			t.Fatal(version, err, db.reads.Load())
+		}
+		db.reads.Store(0)
+		start = time.Now()
 		u, err := layout.OpenCatalog(ctx, w, p)
 		elapsed := time.Since(start)
 		if err != nil || u.Generation != gen || decode.Load() != 0 || eval.Load() != 0 {
 			t.Fatal(err, u.Generation, decode.Load(), eval.Load())
 		}
-		t.Logf("open generation=%d elapsed=%v decode=0 eval=0", gen, elapsed)
+		if !reflect.DeepEqual(view, u.Catalog) {
+			t.Fatal("inconsistent materialized catalog")
+		}
+		t.Logf("open generation=%d view=%v resume=%v resumeRecords=%d decode=0 eval=0", gen, peek, elapsed, db.reads.Load())
 	}
 	read(1)
 	db.interrupt = true
