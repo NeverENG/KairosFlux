@@ -112,7 +112,7 @@ func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, 
 		start int
 		key   [32]byte
 	}
-	pending := make([]miss, 0, len(tokens)/blockWidth)
+	var pending []miss
 	i := 0
 	for ; i+blockWidth <= len(tokens); i += blockWidth {
 		if err := ctx.Err(); err != nil {
@@ -123,6 +123,9 @@ func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, 
 		if b != nil && b.key == key {
 			copy(out[i:], b.counts[:])
 			continue
+		}
+		if pending == nil {
+			pending = make([]miss, 0, len(tokens)/blockWidth)
 		}
 		pending = append(pending, miss{i, key})
 	}
@@ -137,6 +140,9 @@ func (q *probe) counts(ctx context.Context, c *column, tokens []string) ([]int, 
 	} else {
 		if q.family.misses.Load() != 0 {
 			q.family.misses.Store(0)
+		}
+		if full == 0 && i == len(tokens) {
+			return out, ctx.Err()
 		}
 		err := q.pages.Execute(ctx, full+len(tokens)-i, func(j int) (bool, error) {
 			if j >= full {

@@ -3,70 +3,80 @@ package pagepool
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 )
 
-// Execute uses verified demand misses to choose a lookahead window.
-// Probe the first two requests serially. Hot windows contract; cold
-// windows overlap independent paths. No guessed address or detached I/O.
-func (h Handle) Execute(ctx context.Context, n int, visit func(int) (miss bool, err error)) error {
-	p := h.Pool
-	width := 1
-	cold := 0
-	for start := 0; start < n; {
+// Execute keeps short and hot batches serial. Once two consecutive paths
+// fault, let a bounded set of helpers pull work without window barriers.
+func (h Handle) Execute(ctx context.Context, n int, visit func(int) (bool, error)) error {
+	cold := false
+	for i := 0; i < n; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if p == nil || n < 8 || width == 1 {
-			miss, err := visit(start)
-			if err != nil {
-				return err
-			}
-			if miss {
-				cold++
-			} else {
-				cold = 0
-			}
-			start++
-			if cold >= 2 && n >= 8 && p != nil {
-				width = 3
-			}
-			continue
+		miss, err := visit(i)
+		if err != nil {
+			return err
 		}
-		size := min(n-start, width)
-		var wg sync.WaitGroup
-		var misses [5]bool
-		var errs [5]error
-		run := func(i int) { misses[i], errs[i] = visit(start + i) }
-		scheduled := 0
-	ahead:
-		for i := 1; i < size && len(p.loads) < 8; i++ {
-			select {
-			case p.ahead <- struct{}{}:
-				scheduled++
+		if cold && miss && n >= 8 && n-i > 2 && h.Pool != nil && len(h.Pool.loads) < 8 {
+			return h.Pool.drain(ctx, i+1, n, visit)
+		}
+		cold = miss
+	}
+	return ctx.Err()
+}
+
+// Each worker owns an error slot. All earlier indices were issued before
+// a failure, so joining and choosing the lowest preserves input order.
+func (p *Pool) drain(ctx context.Context, start, n int, visit func(int) (bool, error)) error {
+	var next atomic.Int64
+	next.Store(int64(start))
+	var wg sync.WaitGroup
+	var failures [5]struct {
+		index int
+		err   error
+	}
+	run := func(worker int) {
+		hot := false
+		for ctx.Err() == nil {
+			i := int(next.Add(1) - 1)
+			if i >= n {
+				return
+			}
+			if worker != 0 {
 				p.prefetched.Add(1)
-				wg.Go(func() { defer func() { <-p.ahead }(); run(i) })
-			default:
-				break ahead
 			}
-		}
-		run(0)
-		wg.Wait()
-		cold = 0
-		for i := 0; i <= scheduled; i++ {
-			if errs[i] != nil {
-				return errs[i]
+			miss, err := visit(i)
+			if err != nil {
+				failures[worker].index, failures[worker].err = i, err
+				next.Store(int64(n))
+				return
 			}
-			if misses[i] {
-				cold++
+			if worker != 0 && (hot && !miss || len(p.loads) >= 8) {
+				return
 			}
+			hot = !miss
 		}
-		start += 1 + scheduled
-		if scheduled == 0 || cold*2 <= scheduled+1 {
-			width = 1
-			cold = 0
-		} else {
-			width = 5
+	}
+launch:
+	for j := 1; j < min(len(failures), n-start); j++ {
+		select {
+		case p.ahead <- struct{}{}:
+			wg.Go(func() { defer func() { <-p.ahead }(); run(j) })
+		default:
+			break launch
 		}
+	}
+	run(0)
+	wg.Wait()
+	var result error
+	for _, f := range failures {
+		if f.err != nil && f.index < n {
+			n, result = f.index, f.err
+		}
+	}
+	if result != nil {
+		return result
 	}
 	return ctx.Err()
 }
