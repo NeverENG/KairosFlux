@@ -90,7 +90,7 @@ func NewKVServerWithProjection(cfg *config.GlobalConfig, p storage.Projection) (
 	}
 
 	if cfg.Mode == config.ModeStandalone {
-		wal, err := storage.RecoverWAL(cfg.WALPath, kv.applyRecord)
+		wal, err := kv.storage.RecoverWAL(cfg.WALPath)
 		if err != nil {
 			_ = kv.storage.Close()
 			return nil, err
@@ -191,7 +191,7 @@ func (k *KVServer) publishRecord(op uint8, key, value []byte) error {
 	return err
 }
 
-// 实时发布和重放共享同一套操作语义。
+// 实时发布走正常刷表阈值，启动回放由存储引擎按字节额度合并。
 func (k *KVServer) applyRecord(op uint8, key, value []byte) error {
 	if op == storage.WALOpDelete {
 		return k.storage.Delete(key)

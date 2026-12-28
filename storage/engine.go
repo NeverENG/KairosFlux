@@ -344,6 +344,27 @@ func (m *Engine) SnapshotLive() []LogEntry {
 
 // Put 写入值，nil 表示墓碑。
 func (m *Engine) Put(key []byte, value []byte) error {
+	return m.put(key, value, m.maxSize)
+}
+
+// RecoverWAL restores the unpublished engine. A checkpoint can cover both
+// active and dirty tables plus a log tail. Coalesce small replay bursts
+// within the normal byte credits, with a separate ceiling for tiny keys.
+// The next foreground write uses the ordinary flush threshold again.
+func (m *Engine) RecoverWAL(path string) (*WAL, error) {
+	limit := m.maxSize
+	if m.opts.MaxInflightBytes > 0 && limit < 16<<10 {
+		limit = min(16*limit, 16<<10)
+	}
+	return RecoverWAL(path, func(op uint8, key, value []byte) error {
+		if op == WALOpDelete {
+			value = nil
+		}
+		return m.put(key, value, limit)
+	})
+}
+
+func (m *Engine) put(key, value []byte, limit int) error {
 	full := int64(len(key)) + int64(len(value))
 	if !m.acquireCredit(full) {
 		return os.ErrClosed
@@ -372,7 +393,7 @@ func (m *Engine) Put(key []byte, value []byte) error {
 		m.recordTermChange(key, sig)
 	}
 
-	if m.active.size > m.maxSize {
+	if m.active.size > limit {
 		m.StartFlush()
 	}
 	m.mu.Unlock()
