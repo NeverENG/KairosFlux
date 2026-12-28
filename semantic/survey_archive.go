@@ -35,6 +35,7 @@ type savedFamily struct {
 
 type savedColumn struct {
 	Kinds, Tokens map[string]int
+	Pages         []string `json:",omitempty"`
 }
 
 // Save seals the statistics of the last successful Advance. Each family
@@ -67,7 +68,11 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 		}
 		block := savedFamily{f, g.rows, make(map[string]savedColumn, len(g.columns))}
 		for path, c := range g.columns {
-			block.Columns[path] = savedColumn{c.field.Kinds, c.counts}
+			col, err := sealColumn(ctx, a, c)
+			if err != nil {
+				return "", err
+			}
+			block.Columns[path] = col
 		}
 		id, err := putSurvey(a, block)
 		if err != nil {
@@ -148,6 +153,9 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 		}
 		g := &familyStats{sealed: block, rows: f.Rows, columns: map[string]*column{}}
 		for path, col := range f.Columns {
+			if err := col.expand(ctx, a); err != nil {
+				return nil, Catalog{}, err
+			}
 			present := total(col.Kinds, f.Rows)
 			usable := total(col.Tokens, present)
 			if !valid(path) || present < 1 || usable < 0 {
