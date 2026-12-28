@@ -66,6 +66,8 @@ func TestIncrementalScale(t *testing.T) {
 		if iter > 0 {
 			c.setCount("303", iter+1)
 		}
+		c.field.Usable = n + iter
+		c.field.Kinds = map[string]int{"string": n + iter}
 		col, err := c.persist(t.Context(), a)
 		if err != nil {
 			t.Fatal(err)
@@ -104,43 +106,55 @@ func TestIncrementalScale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("engine open %s", time.Since(start))
+	a = &meteredArchive{Engine: db}
+	start = time.Now()
 	var col savedColumn
-	if err := readSurvey(db, last, &col); err != nil {
+	if err := readSurvey(a, last, &col); err != nil {
 		t.Fatal(err)
 	}
-	tree, err := col.restore(t.Context(), db)
-	if err != nil || tree == nil || len(col.Tokens) != n {
-		t.Fatal(err, len(col.Tokens))
+	resumed, err := col.open(t.Context(), a, "term", n+3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.load(t.Context(), "303"); err != nil || resumed.counts["303"] != 4 {
+		t.Fatal("cold lookup", err)
+	}
+	t.Logf("first count=4 reads=%d elapsed=%s loaded=%d", a.reads.Swap(0), time.Since(start), len(resumed.counts))
+	if len(resumed.counts) > pageCapacity {
+		t.Fatal("unbounded lookup")
+	}
+	start = time.Now()
+	resumed.setCount("303", 5)
+	resumed.field.Usable++
+	resumed.field.Kinds["string"]++
+	next, err := resumed.persist(t.Context(), a)
+	if err != nil || a.reads.Load() != 0 || a.attempts.Load() > 6 {
+		t.Fatal("edit", err)
+	}
+	t.Logf("edit elapsed=%s reads=%d writes=%d", time.Since(start), a.reads.Load(), a.attempts.Load())
+	start = time.Now()
+	if _, err := next.restore(t.Context(), db); err != nil || len(next.Tokens) != n {
+		t.Fatal(err, len(next.Tokens))
 	}
 	for i := range n {
 		want := 1
 		if i == 303 {
-			want = 4
+			want = 5
 		}
-		if col.Tokens[strconv.Itoa(i)] != want {
+		if next.Tokens[strconv.Itoa(i)] != want {
 			t.Fatalf("count mismatch at %d", i)
 		}
 	}
-	t.Logf("reopened and verified %d counts in %s", n, time.Since(start))
-	resumed := &column{counts: col.Tokens, tree: tree}
-	resumed.setCount("303", 5)
-	a = &meteredArchive{Engine: db}
-	next, err := resumed.persist(t.Context(), a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.reads.Load() != 0 || a.attempts.Load() > 6 {
-		t.Fatal("resume lost locality")
-	}
-	t.Logf("resumed get=%d put=%d (without descriptor)", a.reads.Load(), a.attempts.Load())
-
+	t.Logf("verified %d updated counts in %s", n, time.Since(start))
+	next.Tokens = nil
 	col.Tokens = nil
-	measureSpines(t, db, col, next, n)
+	db = measureSpines(t, db, col, next, n, opts)
 }
 
 // Compare two persisted Survey closures over the actual column. Exclude
 // envelope creation, inventory and WAL retirement from both traversals.
-func measureSpines(t *testing.T, db *kf.Engine, old, next savedColumn, n int) {
+func measureSpines(t *testing.T, db *kf.Engine, old, next savedColumn, n int, opts kf.Options) *kf.Engine {
 	seal := func(col savedColumn, rows int) string {
 		col.Kinds = map[string]int{"string": rows}
 		f, err := putSurvey(db, savedFamily{Family: Family{Source: "test", Template: "*"}, Rows: rows, Columns: map[string]savedColumn{"term": col}})
@@ -171,8 +185,46 @@ func measureSpines(t *testing.T, db *kf.Engine, old, next savedColumn, n int) {
 			t.Fatal(err)
 		}
 	}
+	cold := time.Now()
 	walk(prev, 1)
-	a.reads.Store(0)
+	t.Logf("full graph=%v reads=%d", time.Since(cold), a.reads.Swap(0))
+	port := maintenance.Open(db, "benchmark:")
+	writeStart := time.Now()
+	batch, err := graph.Prepare(t.Context(), maintenance.Image{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Write(t.Context(), port); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(batch.Image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := port.Save("root", raw); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("checkpoint write=%s pages=%d", time.Since(writeStart), len(batch.Image.Pages))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = kf.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Engine = db
+	port = maintenance.Open(db, "benchmark:")
+	cold = time.Now()
+	raw, err = port.Load("root")
+	var image maintenance.Image
+	if err != nil || json.Unmarshal(raw, &image) != nil {
+		t.Fatal("bad image", err)
+	}
+	graph, err = maintenance.Restore(t.Context(), port, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("checkpoint restore=%s pages=%d live=%d", time.Since(cold), len(image.Pages), graph.Len())
 	visited = 0
 	start := time.Now()
 	walk(tip, 1)
@@ -192,4 +244,5 @@ func measureSpines(t *testing.T, db *kf.Engine, old, next savedColumn, n int) {
 			t.Fatal("lost reachable block", k)
 		}
 	}
+	return db
 }
