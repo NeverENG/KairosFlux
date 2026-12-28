@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Incremental semantic storage (Chinese)](docs/proposals/020-incremental-semantic-storage.md) · Revise one histogram path and transfer live references across catalog generations. [Ten-million-term measurements](docs/reports/2026-12-28-incremental-storage.md)
+
 [Semantic compaction (Chinese)](docs/proposals/019-semantic-compaction.md) · Share high-cardinality statistics across generations and retain catalog history for active branches and snapshots.
 
 [Persistent semantic catalog (Chinese)](docs/proposals/018-persistent-semantic-catalog.md) · Browse published entities, recover rule dependencies and update cross-source matches after restart.

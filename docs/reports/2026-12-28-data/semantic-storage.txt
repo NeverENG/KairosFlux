@@ -1,0 +1,28 @@
+baseline=7d374c4c7395094b68d7aa40f0c9e6df008f723d
+candidate=5aedb1af2b1532aa5ac95700e791124fc8aefb8c
+terms=10000000
+go version go1.26.12 darwin/arm64
+base
+    incremental_bench_test.go:79: terms=10000000 step=0 elapsed=38.8939865s get=0 put=129574 created=129574 submitted=127699892 written=127699892 descriptor=8681429
+    incremental_bench_test.go:79: terms=10000000 step=1 elapsed=4.372453666s get=129572 put=129574 created=2 submitted=127699892 written=8682411 descriptor=8681429
+    incremental_bench_test.go:79: terms=10000000 step=2 elapsed=4.596635541s get=129572 put=129574 created=2 submitted=127699892 written=8682411 descriptor=8681429
+    incremental_bench_test.go:79: terms=10000000 step=3 elapsed=5.511038166s get=129572 put=129574 created=2 submitted=127699892 written=8682411 descriptor=8681429
+    incremental_bench_test.go:91: files=242245095 flush=194983526 merged=599920542
+--- PASS: TestIncrementalScale (54.91s)
+candidate
+    incremental_bench_test.go:81: terms=10000000 step=0 elapsed=45.351494458s get=0 put=133735 created=133735 submitted=128505290 written=128505290 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=1 elapsed=9.752375ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=2 elapsed=8.990083ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=3 elapsed=8.985042ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:93: files=184461107 flush=179404684 merged=617769890
+    incremental_bench_test.go:124: reopened and verified 10000000 counts in 6.052511167s
+    incremental_bench_test.go:135: resumed get=0 put=4 (without descriptor)
+    incremental_bench_test.go:180: handoff elapsed=163.834µs reads=10 edges=326 unreachable=6
+    incremental_bench_test.go:186: full closure elapsed=69.810584ms reads=4163 edges=133736
+--- PASS: TestIncrementalScale (53.09s)
+    incremental_test.go:112: generation=1 scans=3 live=8 retired=0 edges=8
+    incremental_test.go:112: generation=3 scans=0 live=17 retired=0 edges=16
+    incremental_test.go:112: generation=4 scans=0 live=17 retired=4 edges=16
+    incremental_test.go:112: generation=6 scans=0 live=17 retired=8 edges=32
+    incremental_test.go:112: generation=7 scans=0 live=17 retired=4 edges=16
+    incremental_test.go:177: unchanged pass: incremental=285ns full=289.666µs
