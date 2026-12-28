@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Persistent semantic catalog (Chinese)](docs/proposals/018-persistent-semantic-catalog.md) · Browse published entities, recover rule dependencies and update cross-source matches after restart.
+
 [Workplace semantic indexing (Chinese)](docs/proposals/017-workplace-index.md) · Partition a shared LSM, discover new record families and refresh dependent rules.
 
 [Workplace (Chinese)](docs/proposals/016-workplace.md) · Keep version streams, evidence, branches and agent subscriptions separate within one embedded engine.
