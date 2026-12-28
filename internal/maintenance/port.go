@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/ChronoBrew/KairosFlux/evolution"
+	"github.com/ChronoBrew/KairosFlux/internal/pagepool"
 )
 
 type Access struct{}
@@ -35,6 +36,7 @@ func (s *Scope) Record(key string, seq uint64, size int, err error) {
 }
 
 type Port struct {
+	Pages pagepool.Handle
 	*Scope
 	Load   func(string) ([]byte, error)
 	Save   func(string, []byte) error

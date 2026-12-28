@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/ChronoBrew/KairosFlux/internal/maintenance"
+	"github.com/ChronoBrew/KairosFlux/internal/pagepool"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 )
 
@@ -172,3 +173,5 @@ func (t *traversal) advance() error {
 	clear(t.advanced)
 	return nil
 }
+
+func (o *objectStore) SemanticPages() pagepool.Handle { return o.port.Pages }

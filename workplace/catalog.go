@@ -310,3 +310,24 @@ func (i Index) ReadTermCount(ctx context.Context, w *Workplace, p Plan, e semant
 	}
 	return n, j.generation, nil
 }
+
+// ReadTermCounts returns an ordered batch from one published generation.
+func (i Index) ReadTermCounts(ctx context.Context, w *Workplace, p Plan, e semantic.Endpoint, tokens []string) (counts []int, generation uint64, err error) {
+	j, err := i.journal(w, p)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer j.protect()()
+	h, err := j.head(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	n, found, err := i.model.TermCounts(ctx, j.objects(h.Managed), h.Survey, h.Snapshot, e, tokens)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !found {
+		return nil, j.generation, ErrNotFound
+	}
+	return n, j.generation, nil
+}

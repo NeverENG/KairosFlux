@@ -93,16 +93,35 @@ func TestCheckpointCatchup(t *testing.T) {
 	if _, err := w.CompactSemantic(ctx, workplace.Retention{}); err != nil {
 		t.Fatal(err)
 	}
+	endpoint := semantic.Endpoint{Family: semantic.Family{Source: "signals", Template: "key/*"}, Path: "value"}
 	for n := uint64(2); n <= 3; n++ {
 		put("signals", target, fmt.Sprintf("revision-%d", n), n-1)
 		if err := publish(n); err != stop {
 			t.Fatal(err)
 		}
+		tokens := []string{fmt.Sprintf("revision-%d", n), "absent", "revision-2", "revision-3"}
+		want := []int{1, 0, int(3 - n), int(n - 2)}
+		var agents sync.WaitGroup
+		for range 8 {
+			agents.Go(func() {
+				counts, gen, err := idx.ReadTermCounts(ctx, w, plan, endpoint, tokens)
+				if err != nil || gen != n || !reflect.DeepEqual(counts, want) {
+					t.Errorf("batch %v generation %d: %v", counts, gen, err)
+				}
+			})
+		}
+		agents.Wait()
+		if st := db.SemanticBufferStats(); st.Hits == 0 || st.Resident > st.Budget {
+			t.Fatal(st)
+		}
+
 	}
 	reopen()
-	endpoint := semantic.Endpoint{Family: semantic.Family{Source: "signals", Template: "key/*"}, Path: "value"}
 	if count, gen, err := idx.ReadTermCount(ctx, w, plan, endpoint, "revision-3"); err != nil || count != 1 || gen != 3 {
 		t.Fatal(count, gen, err)
+	}
+	if st := db.SemanticBufferStats(); st.Loads == 0 || st.Resident > st.Budget {
+		t.Fatal(st)
 	}
 	for pass := range 2 {
 		r, err := w.CompactSemantic(ctx, workplace.Retention{})
@@ -167,5 +186,19 @@ func TestCheckpointCatchup(t *testing.T) {
 	}
 	if u, err := idx.OpenCatalog(ctx, w, plan); err != nil || u.Generation != 4 {
 		t.Fatal(err)
+	}
+
+	if _, _, err := idx.ReadTermCount(ctx, w, plan, endpoint, "revision-4"); err != nil {
+		t.Fatal(err)
+	}
+	put("signals", target, "revision-5", 4)
+	if err := publish(5); err != stop {
+		t.Fatal(err)
+	}
+	if _, err := w.CompactSemantic(ctx, workplace.Retention{}); err != nil {
+		t.Fatal(err)
+	}
+	if st := db.SemanticBufferStats(); st.Invalidated == 0 {
+		t.Fatal(st)
 	}
 }

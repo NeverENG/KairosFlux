@@ -47,36 +47,22 @@ func (c *column) hydrate(ctx context.Context, r *radix, d int, prefix [32]byte, 
 		return err
 	}
 	if r.cold {
+		q := newProbe(c.reader)
 		if r.size > pageCapacity {
-			var page []string
-			if err := readSurvey(c.reader, r.id, &page); err != nil {
+			node, err := fetch(ctx, &q, directoryPage, r.id, decodeBranch)
+			if err != nil {
 				return err
 			}
-			if len(page) < 3 || len(page) > 127 || page[0] != ":" {
+			if node.size != r.size || d%directoryBits != 0 {
 				return evidence.ErrEvidence
 			}
-			node, err := decodeDirectory(&page, d, r.size)
-			if err != nil || len(page) != 0 || node.size != r.size {
-				return evidence.ErrEvidence
-			}
-			r.children = node.children
+			r.children = node.private().children
 		} else {
-			var counts map[string]int
-			if err := readSurvey(c.reader, r.id, &counts); err != nil {
+			leaf, err := q.leaf(ctx, r, d, prefix, c.limit)
+			if err != nil {
 				return err
 			}
-			if len(counts) != r.size || total(counts, c.limit) < 0 {
-				return evidence.ErrEvidence
-			}
-			for k := range counts {
-				h := sha256.Sum256([]byte(k))
-				for b := range d {
-					if bit(h, b) != bit(prefix, b) {
-						return evidence.ErrEvidence
-					}
-				}
-			}
-			for k, n := range counts {
+			for k, n := range leaf.counts {
 				c.counts[k] = n
 				r.keys = append(r.keys, k)
 			}
@@ -189,33 +175,64 @@ func (x tokenIndex) seed(ctx context.Context, groups map[Family]*familyStats, do
 	return nil
 }
 
-// TermCount probes one immutable Survey. A missing term in a known column
-// returns zero. An unknown endpoint returns found=false. No source data or
-// dependency callbacks are required.
+// TermCount returns zero for an absent term, and found=false for a
+// missing column. It never opens a snapshot or invokes business rules.
 func (m Model) TermCount(ctx context.Context, a evidence.Reader, id, snapshot string, e Endpoint, token string) (int, bool, error) {
-	if a == nil || !valid(token) || !valid(e.Path) {
+	if !valid(token) {
 		return 0, false, evidence.ErrInvalid
 	}
-	if err := ctx.Err(); err != nil {
+	q := newProbe(a)
+	col, err := m.lookupColumn(ctx, &q, id, snapshot, e)
+	if err != nil || col == nil {
 		return 0, false, err
 	}
-	var root surveyRoot
-	if err := readSurvey(a, id, &root); err != nil {
-		return 0, false, err
+	n, err := q.lookup(ctx, col, token)
+	return n, err == nil, err
+}
+
+// TermCounts resolves the descriptor once and returns counts in input
+// order. Lookahead is bounded to the requested cut and joined on return.
+func (m Model) TermCounts(ctx context.Context, a evidence.Reader, id, snapshot string, e Endpoint, tokens []string) ([]int, bool, error) {
+	for _, k := range tokens {
+		if !valid(k) {
+			return nil, false, evidence.ErrInvalid
+		}
+	}
+	q := newProbe(a)
+	col, err := m.lookupColumn(ctx, &q, id, snapshot, e)
+	if err != nil || col == nil {
+		return nil, false, err
+	}
+	values := make([]int, len(tokens))
+	err = q.pages.Execute(ctx, len(tokens), func(i int) (bool, error) {
+		local := probe{reader: a, pages: q.pages}
+		n, err := local.lookup(ctx, col, tokens[i])
+		values[i] = n
+		return local.missed, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return values, true, nil
+}
+
+func (m Model) lookupColumn(ctx context.Context, q *probe, id, snapshot string, e Endpoint) (*column, error) {
+	if q.reader == nil || !valid(e.Path) {
+		return nil, evidence.ErrInvalid
+	}
+	root, err := fetch(ctx, q, rootPage, id, descriptor[surveyRoot])
+	if err != nil {
+		return nil, err
 	}
 	if root.Snapshot != snapshot || root.Revision != m.Revision {
-		return 0, false, ErrCutMismatch
+		return nil, ErrCutMismatch
 	}
-	// Family blocks are published in canonical order.
 	lo, hi := 0, len(root.Families)
 	for lo < hi {
-		if err := ctx.Err(); err != nil {
-			return 0, false, err
-		}
 		i := lo + (hi-lo)/2
-		var f savedFamily
-		if err := readSurvey(a, root.Families[i], &f); err != nil {
-			return 0, false, err
+		f, err := fetch(ctx, q, familyPage, root.Families[i], descriptor[savedFamily])
+		if err != nil {
+			return nil, err
 		}
 		cmp := compareFamily(f.Family, e.Family)
 		if cmp < 0 {
@@ -230,14 +247,7 @@ func (m Model) TermCount(ctx context.Context, a evidence.Reader, id, snapshot st
 		if !ok {
 			break
 		}
-		col, err := saved.open(ctx, a, e.Path, f.Rows)
-		if err != nil {
-			return 0, false, err
-		}
-		if err := col.load(ctx, token); err != nil {
-			return 0, false, err
-		}
-		return col.counts[token], true, nil
+		return saved.open(ctx, q.reader, e.Path, f.Rows)
 	}
-	return 0, false, nil
+	return nil, nil
 }

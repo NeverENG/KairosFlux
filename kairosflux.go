@@ -55,6 +55,7 @@ import (
 	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/internal/aiplane"
 	"github.com/ChronoBrew/KairosFlux/internal/immutable"
+	"github.com/ChronoBrew/KairosFlux/internal/pagepool"
 	"github.com/ChronoBrew/KairosFlux/internal/taskplane"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/kairnet"
@@ -66,6 +67,9 @@ import (
 
 // Options 是 Engine 的唯一构造参数（NewEmbedded/Open/Serve 三形态共用）。
 type Options struct {
+	// SemanticBufferBytes limits the estimated resident weight of shared
+	// decoded survey pages. Zero uses 16 MiB. Negative disables the pool.
+	SemanticBufferBytes int64
 	// Projection is an optional deterministic index over physical records.
 	Projection storage.Projection
 	// MemTableMaxInflightBytes bounds pending key and value bytes across
@@ -98,6 +102,7 @@ type Options struct {
 // server 模式额外持有网络壳（kairnet.Server，v1+v2 双协议）。Engine 的方法
 // 在两种模式下逐字节同语义——这是"server 模式 = 同一 API 的网络壳"的落点。
 type Engine struct {
+	pages    *pagepool.Pool
 	cfg      *config.GlobalConfig
 	kv       *service.KVServer
 	temporal *service.TemporalStore
@@ -266,7 +271,12 @@ func newEngine(opts Options, requireDir bool) (*Engine, error) {
 	kv.Run() // standalone 模式无 apply 循环，直接返回
 
 	t := service.NewTemporalStore(kv)
+	budget := opts.SemanticBufferBytes
+	if budget == 0 {
+		budget = 16 << 20
+	}
 	e := &Engine{
+		pages:    pagepool.New(budget),
 		cfg:      cfg,
 		kv:       kv,
 		temporal: t,

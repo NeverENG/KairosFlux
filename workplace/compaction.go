@@ -304,6 +304,7 @@ func (t *traversal) retire(port *maintenance.Port, keys []string) error {
 		if err := port.Retire(t.w.archive.prefix+managedPrefix+key, key[len(key)-64:]); err != nil {
 			return err
 		}
+		semantic.ForgetSurveyBlock(port.Pages, key)
 		t.report.Retired++
 		t.report.RetiredBytes += int64(t.graph.Candidates()[key])
 	}

@@ -107,7 +107,11 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return putSurvey(a, root)
+	id, err := putSurvey(a, root)
+	if err == nil {
+		s.releasePages(a)
+	}
+	return id, err
 }
 
 func putSurvey(a evidence.Archive, value any) (string, error) {
