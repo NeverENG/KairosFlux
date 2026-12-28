@@ -9,6 +9,7 @@ import (
 
 	"github.com/ChronoBrew/KairosFlux/belief"
 	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
@@ -28,7 +29,10 @@ type Authority struct {
 // Discovery follows current membership. All inputs are sampled before the
 // initial presentation, so bootstrap never exposes an unverified seed.
 type Discovery struct {
-	Events      []Subscription
+	Events []Subscription
+	// History discovers keys by stable KV family and consumes every version.
+	// The event decoder must handle non-matching states such as cancellations.
+	History     []Subscription
 	Authorities []Authority
 }
 
@@ -39,6 +43,13 @@ func (d Discovery) Follow(ctx context.Context, initial Ontology, events *evidenc
 		return evidence.ErrInvalid
 	}
 	subs := slices.Clone(d.Events)
+	for _, s := range d.History {
+		if _, ok := s.db.(evolution.Source); !ok || !s.familyOnly || s.watch.index.model.Revision != KV().Revision {
+			return belief.ErrInvalid
+		}
+		subs = append(subs, s)
+	}
+	eventEnd := len(subs)
 	views := events.Sources()
 	for _, s := range subs {
 		v, ok := views[s.Source()]
@@ -62,7 +73,7 @@ func (d Discovery) Follow(ctx context.Context, initial Ontology, events *evidenc
 	return Observe(ctx, subs, func(ctx context.Context, rows []evidence.Source) error {
 		next := current
 		for i, a := range authorities {
-			src := rows[len(d.Events)+i]
+			src := rows[eventEnd+i]
 			var err error
 			next, err = next.reinvestigate(ctx, a, src, studies[src.Name])
 			if err != nil {
@@ -73,8 +84,45 @@ func (d Discovery) Follow(ctx context.Context, initial Ontology, events *evidenc
 		if err != nil {
 			return err
 		}
-		if err := accept(ctx, next, snapshot); err != nil {
-			return err
+		advanced := false
+		for i, source := range rows[len(d.Events):eventEnd] {
+			view := snapshot.Sources()[source.Name]
+			// A disappearing key is not evidence of a business cancellation.
+			retained := 0
+			for _, head := range source.Refs {
+				if old, ok := view.Lookup(head.Key); ok {
+					if head.Seq < old.Seq || head.Seq == old.Seq && head != old {
+						return evidence.ErrEvidence
+					}
+					retained++
+				}
+			}
+			if retained != len(view.Keys()) {
+				return evidence.ErrEvidence
+			}
+			store := subs[len(d.Events)+i].db.(evolution.Source)
+			for _, head := range source.Refs {
+				if old, ok := view.Lookup(head.Key); ok && old == head {
+					continue
+				}
+				in := evolution.Input{Source: source.Name, Key: head.Key, Store: store}
+				err := evolution.CatchUp(ctx, snapshot, archive, in, head, func(ctx context.Context, updated *evidence.Snapshot) error {
+					if err := accept(ctx, next, updated); err != nil {
+						return err
+					}
+					snapshot = updated
+					advanced = true
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if !advanced {
+			if err := accept(ctx, next, snapshot); err != nil {
+				return err
+			}
 		}
 		events, current = snapshot, next
 		return nil

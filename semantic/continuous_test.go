@@ -20,7 +20,10 @@ import (
 	"github.com/ChronoBrew/KairosFlux/skills/changes"
 )
 
-func TestDiscoverAndReattribute(t *testing.T) {
+func TestDiscoverAndReattribute(t *testing.T) { runDiscovery(t, false) }
+func TestUnseenOrderHistory(t *testing.T)     { runDiscovery(t, true) }
+
+func runDiscovery(t *testing.T, history bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	files := replayCase{Dir: t.TempDir()}
@@ -105,6 +108,10 @@ func TestDiscoverAndReattribute(t *testing.T) {
 	if err := bad.Follow(ctx, o, events, journal, map[string]evidence.Archive{"orders": journal}, func(context.Context, semantic.Ontology, *evidence.Snapshot) error { return nil }); !errors.Is(err, belief.ErrInvalid) {
 		t.Fatal("accepted filtered authority", err)
 	}
+	if history {
+		discovery.History = []semantic.Subscription{sub(orders, oi, semantic.Filter{Template: "txn/*"})}
+		discovery.Events = nil
+	}
 	box := changes.Inbox{Store: files.store(t, "inbox", true), Subscription: "alerts"}
 	source := changesServer(t, f.Bind(ctx, b, rules...), box.Subscription, 100)
 	skill, err := box.NotifySkill(source.Client(), source.URL, 100)
@@ -151,10 +158,10 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		}
 		for {
 			n, err := box.Head(ctx)
-			if err != nil || n > seq {
+			if err != nil || (!history && n > seq) {
 				t.Fatal(n, seq, err)
 			}
-			if n == seq {
+			if n >= seq {
 				break
 			}
 			select {
@@ -227,6 +234,31 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		check(0, semantic.Corroborated, profile.Unknown)
 		check(1, semantic.Corroborated, profile.True)
 	}()
+	if history {
+		// None of these revisions was observable live. The index only shows
+		// version three. Reconstruct both transitions and check the A2A proof.
+		const late = "txn/never-registered"
+		for _, state := range []string{"paid", "void", "paid"} {
+			put(orders, late, fmt.Sprintf(`{"account":"acct/X899","item":"book","state":%q}`, state))
+		}
+		finished = make(chan struct{})
+		plan.Seed = ""
+		defer start()()
+		var previous string
+		for i, want := range []profile.Truth{profile.True, profile.Unknown, profile.True} {
+			r := await()
+			delta := r.Profile.Delta.Changes
+			if len(delta) != 1 || delta[0].After.Key != late || delta[0].After.Seq != uint64(i+1) || r.Rechecked != 1 {
+				t.Fatal(delta, r.Rechecked)
+			}
+			c := check(0, semantic.Corroborated, want)
+			if i > 0 && c.Withdrawn != previous {
+				t.Fatal(c, previous)
+			}
+			previous = c.Proof
+		}
+		return
+	}
 	// Resume with the original event outside the selection. No duplicate seed.
 	put(orders, key, `{"state":"void"}`)
 	finished = make(chan struct{})

@@ -81,33 +81,76 @@ func Follow(ctx context.Context, start *evidence.Snapshot, archive evidence.Arch
 		if err != nil {
 			return err
 		}
-		for pin.Seq < head.Seq {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			seq := pin.Seq + 1
-			pin = head
-			if seq != head.Seq {
-				v, ok, err := in.Store.GetVersion(in.Key, seq)
-				if err != nil {
-					return err
-				}
-				pin = evidence.Pin(in.Key, seq, v.Payload)
-				if !ok || v.LogicalKey != in.Key || v.Seq != seq || v.PersistedHash != pin.PayloadHash {
-					return fmt.Errorf("%w: %s version %d", evidence.ErrEvidence, in.Source, seq)
-				}
-			}
-			next, err := advance(ctx, current, archive, in, pin)
-			if err != nil {
-				return err
-			}
+		return replay(ctx, current, archive, in, pin, head, func(ctx context.Context, next *evidence.Snapshot) error {
 			if err := publish(ctx, next); err != nil {
 				return err
 			}
 			current = next
-		}
-		return nil
+			return nil
+		})
 	})
+}
+
+// CatchUp replays a dynamically discovered stream through an indexed pin,
+// never through a later live head. A pin is a boundary, not authority to
+// read uncommitted versions. Retain the last accepted snapshot for retries.
+func CatchUp(ctx context.Context, current *evidence.Snapshot, archive evidence.Archive, in Input, through evidence.Ref, publish func(context.Context, *evidence.Snapshot) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if current == nil || archive == nil || in.Store == nil || publish == nil || through.Seq == 0 || through.Source != in.Source || through.Key != in.Key {
+		return evidence.ErrInvalid
+	}
+	view, ok := current.Sources()[in.Source]
+	if !ok || view.Complete() {
+		return evidence.ErrInvalid
+	}
+	pin, exists := view.Lookup(in.Key)
+	if exists {
+		if pin.Seq > through.Seq || pin.Seq == through.Seq && pin != through {
+			return evidence.ErrEvidence
+		}
+		if _, err := immutable.ReadView(in.Store, in.Key, pin.Seq, pin.PayloadHash); err != nil {
+			return err
+		}
+	}
+	head, err := in.head(pin)
+	if err != nil {
+		return err
+	}
+	if head.Seq < through.Seq || head.Seq == through.Seq && head.PayloadHash != through.PayloadHash {
+		return evidence.ErrEvidence
+	}
+	return replay(ctx, current, archive, in, pin, through, publish)
+}
+
+func replay(ctx context.Context, current *evidence.Snapshot, archive evidence.Archive, in Input, pin, head evidence.Ref, publish func(context.Context, *evidence.Snapshot) error) error {
+	for pin.Seq < head.Seq {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		seq := pin.Seq + 1
+		pin = head
+		if seq != head.Seq {
+			v, ok, err := in.Store.GetVersion(in.Key, seq)
+			if err != nil {
+				return err
+			}
+			pin = evidence.Pin(in.Key, seq, v.Payload)
+			if !ok || v.LogicalKey != in.Key || v.Seq != seq || v.PersistedHash != pin.PayloadHash {
+				return fmt.Errorf("%w: %s version %d", evidence.ErrEvidence, in.Source, seq)
+			}
+		}
+		next, err := advance(ctx, current, archive, in, pin)
+		if err != nil {
+			return err
+		}
+		if err := publish(ctx, next); err != nil {
+			return err
+		}
+		current = next
+	}
+	return nil
 }
 
 func advance(ctx context.Context, s *evidence.Snapshot, a evidence.Archive, in Input, pin evidence.Ref) (*evidence.Snapshot, error) {
