@@ -147,10 +147,31 @@ func (w *Workplace) Scope(local evidence.Scope) evidence.Scope {
 	return local
 }
 
-// Capture imports only the supplied source cuts. External source access is
-// granted by the caller, independent of where the resulting snapshot lives.
+// Source opens an independent local version stream. The caller supplies
+// the logical key without a workplace or source prefix.
+func (w *Workplace) Source(name string) (Store, error) {
+	if !valid(name) {
+		return nil, ErrInvalid
+	}
+	prefix := "kf:workplace-source:v1:" + w.info.ID + ":" + temporal.HashPayload([]byte(name)) + ":"
+	return &namespace{db: w.archive.db, prefix: prefix}, nil
+}
+
+// Capture resolves missing readers against local sources by name. Explicit
+// readers import authorized external cuts without moving the source.
 func (w *Workplace) Capture(ctx context.Context, local evidence.Scope, sources ...evidence.Source) (*evidence.Snapshot, error) {
-	return evidence.Capture(ctx, w.archive, w.Scope(local), sources...)
+	inputs := slices.Clone(sources)
+	for i, src := range inputs {
+		if src.Reader != nil {
+			continue
+		}
+		db, err := w.Source(src.Name)
+		if err != nil {
+			return nil, err
+		}
+		inputs[i].Reader = db
+	}
+	return evidence.Capture(ctx, w.archive, w.Scope(local), inputs...)
 }
 
 // SubscriptionID is a stable routing name for one stream and consumer.

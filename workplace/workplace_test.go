@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/branch"
 	"github.com/ChronoBrew/KairosFlux/dependency"
 	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/workplace"
 )
 
@@ -141,5 +143,80 @@ func TestIndependentBranches(t *testing.T) {
 		if got, ok := b.Graph().Get("label", "value"); !ok || string(got) != labels[i] {
 			t.Fatal(name, string(got))
 		}
+	}
+}
+
+func TestLocalEvolution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	create := func(name string) *workplace.Workplace {
+		w, err := workplace.Create(ctx, db, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	source := func(w *workplace.Workplace, name string) workplace.Store {
+		s, err := w.Source(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a, b := create("one"), create("two")
+	x, y, z := source(a, "metrics"), source(b, "metrics"), source(a, "logs")
+	const key = "kf:branch:v1:head:main"
+	put := func(s workplace.Store, seq uint64, value string) {
+		n, ok, err := s.PutVersionedIf(key, seq, []byte(value), 1, "agent", 1)
+		if err != nil || !ok || n != seq+1 {
+			t.Fatal(n, ok, err)
+		}
+	}
+	put(x, 0, "start")
+	put(y, 0, "foreign")
+	put(z, 0, "neighbor")
+	if _, ok, err := a.Archive().CurrentVersion(key); ok || err != nil {
+		t.Fatal("data reached archive", err)
+	}
+	snap, err := a.Capture(ctx, evidence.Scope{Name: "live", Until: 10}, evidence.Source{Cut: evidence.Cut{Name: "metrics", Position: "1", Refs: []evidence.Ref{evidence.Pin(key, 1, []byte("start"))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	input := evolution.Input{Store: x, Source: "metrics", Key: key}
+	err = evolution.Follow(ctx, snap, a.Archive(), []evolution.Input{input}, func(ctx context.Context, s *evidence.Snapshot) error {
+		count++
+		pin, ok := s.Sources()["metrics"].Lookup(key)
+		if !ok || pin.Seq != uint64(count) {
+			t.Fatal(pin)
+		}
+		data, err := s.Resolve(pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch count {
+		case 1:
+			if string(data) != "start" {
+				t.Fatal(string(data))
+			}
+			put(y, 1, "unrelated")
+			put(x, 1, "revised")
+		case 2:
+			if string(data) != "revised" {
+				t.Fatal(string(data))
+			}
+			cancel()
+		default:
+			t.Fatal(count)
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || count != 2 {
+		t.Fatal(count, err)
 	}
 }
