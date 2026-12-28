@@ -32,6 +32,7 @@ type catalogHead struct {
 
 type journal struct {
 	store         Store
+	managed       *objectStore
 	port          *maintenance.Port
 	key, contract string
 	generation    uint64
@@ -52,9 +53,11 @@ func (i Index) journal(w *Workplace, p Plan) (*journal, error) {
 	if err != nil {
 		return nil, err
 	}
+	port := maintenance.Open(w.archive.db, w.archive.prefix)
 	return &journal{
+		managed:  &objectStore{&namespace{db: w.archive, prefix: managedPrefix}, port},
 		store:    w.Archive(),
-		port:     maintenance.Open(w.archive.db, w.archive.prefix),
+		port:     port,
 		key:      headPrefix + temporal.HashPayload([]byte(p.CatalogName)),
 		contract: temporal.HashPayload(raw),
 	}, nil
@@ -217,7 +220,10 @@ func (j *journal) resume(ctx context.Context, m semantic.Model, rules []dependen
 }
 
 func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) error {
-	defer j.protect()()
+	if j.port != nil {
+		j.port.Gate.RLock()
+		defer j.port.Gate.RUnlock()
+	}
 	objects := j.objects(j.port != nil)
 	survey, err := s.Save(ctx, objects)
 	if err != nil {
@@ -242,6 +248,9 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 		return err
 	}
 	seq, ok, err := j.store.PutVersionedIf(j.key, j.generation, data, time.Now().UnixNano(), "catalog", 1)
+	if j.port != nil && (ok || err != nil) {
+		j.port.Record(j.key, seq, len(data), err)
+	}
 	if err != nil {
 		return err
 	}
@@ -255,19 +264,19 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 	return nil
 }
 
-// Hold only around immutable traversal or staging through head CAS. Concurrent
-// publishers still race normally and application callbacks never hold a lease.
+// Readers exclude retirement only. Inventory and edge propagation can run
+// concurrently, and application callbacks never hold a lease.
 func (j *journal) protect() func() {
 	if j.port == nil {
 		return func() {}
 	}
-	j.port.Gate.RLock()
-	return j.port.Gate.RUnlock
+	j.port.Readers.RLock()
+	return j.port.Readers.RUnlock
 }
 
 func (j *journal) objects(managed bool) Store {
 	if !managed {
 		return j.store
 	}
-	return &namespace{db: j.store, prefix: managedPrefix}
+	return j.managed
 }

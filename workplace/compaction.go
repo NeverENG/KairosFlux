@@ -3,7 +3,6 @@ package workplace
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -27,6 +26,8 @@ type Retention struct {
 }
 
 type CompactionReport struct {
+	Incremental                                      bool
+	Edges                                            int
 	Catalogs, BranchSnapshots, Retained, Unavailable int
 	Blocks, Live, Reclaimable, Retired               int
 	ReclaimableBytes, RetiredBytes                   int64
@@ -63,99 +64,42 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 	if port == nil {
 		return r, ErrMaintenance
 	}
-	pins := map[string]bool{}
-	for _, id := range p.Snapshots {
-		if !digest(id) {
-			return r, ErrInvalid
-		}
-		pins[id] = true
+	if err := ctx.Err(); err != nil {
+		return r, err
 	}
 	port.Gate.Lock()
 	defer port.Gate.Unlock()
-	scope := w.archive.prefix
-	branchPins := map[string]bool{}
-	err := port.Walk(ctx, scope, branch.BasisPrefix, func(k string, n uint64, v temporal.Version, _ uint64) error {
-		if n != 1 || k != branch.BasisPrefix+v.PersistedHash {
-			return ErrCorrupt
+	memo, _ := port.Memo.(*reachability)
+	r.Incremental = !p.DryRun && memo.matches(p)
+	if !r.Incremental {
+		memo = newReachability(p)
+		for _, id := range p.Snapshots {
+			if !digest(id) {
+				return r, ErrInvalid
+			}
+			memo.pins[id] = true
 		}
-		snap, err := branch.BasisSnapshot(v.Payload)
-		if err != nil {
-			return err
-		}
-		branchPins[snap] = true
-		return nil
-	})
-	if err != nil {
-		return r, err
 	}
-	r.BranchSnapshots = len(branchPins)
-	dead := map[string]int{}
-	err = port.Walk(ctx, scope, managedPrefix, func(k string, n uint64, v temporal.Version, cur uint64) error {
-		key := strings.TrimPrefix(k, managedPrefix)
-		if n != 1 || (key != semantic.SurveyBlockKey(v.PersistedHash) && key != viewPrefix+v.PersistedHash) {
-			return ErrCorrupt
-		}
-		dead[key] = len(v.Payload)
-		return nil
-	})
-	if err != nil {
-		return r, err
+	// Any interrupted pass discards its partial counts. A preview always
+	// reconstructs an independent oracle and never changes the live memo.
+	if !p.DryRun {
+		port.Memo = nil
 	}
-	r.Blocks = len(dead)
-	var keep []catalogHead
 	roots := map[string]bool{}
-	err = port.Walk(ctx, scope, headPrefix, func(k string, n uint64, v temporal.Version, cur uint64) error {
-		if cur == 0 || !digest(strings.TrimPrefix(k, headPrefix)) {
-			return ErrCorrupt
-		}
-		// Ignore a staged head without its publication pointer.
-		if n > cur {
-			return nil
-		}
-		var h catalogHead
-		if json.Unmarshal(v.Payload, &h) != nil || !digest(h.Snapshot) || !digest(h.Survey) || !digest(h.View) {
-			return ErrCorrupt
-		}
-		if n == cur {
-			r.Catalogs++
-		}
-		if !h.Managed {
-			return nil
-		}
-		root := semantic.SurveyBlockKey(h.Survey)
-		roots[root] = true
-		if cur-n < max(p.KeepLast, 1) || pins[h.Snapshot] || branchPins[h.Snapshot] {
-			if _, ok := dead[root]; !ok && n != cur {
-				// Widening retention cannot bring back retired generations.
-				r.Unavailable++
-				return nil
-			}
-			keep = append(keep, h)
-		}
-		return nil
-	})
+	t := traversal{ctx, w, &namespace{db: w.archive, prefix: managedPrefix}, memo, roots, &r}
+	var err error
+	if r.Incremental {
+		err = t.advance()
+	} else {
+		err = t.rebuild(port)
+	}
 	if err != nil {
 		return r, err
 	}
-	objects := &namespace{db: w.archive, prefix: managedPrefix}
-	live := map[string]bool{}
-	for _, h := range keep {
-		keys, err := semantic.SurveyBlocks(ctx, objects, h.Survey, h.Snapshot)
-		if err != nil {
-			return r, err
-		}
-		for _, key := range append(keys, viewPrefix+h.View) {
-			if _, ok := dead[key]; !ok {
-				return r, ErrCorrupt
-			}
-			live[key] = true
-		}
-		r.Retained++
-	}
-	for k := range live {
-		delete(dead, k)
-	}
-	r.Live = len(live)
+	r.Catalogs, r.BranchSnapshots, r.Retained, r.Unavailable = len(memo.heads), memo.branches, memo.retained, memo.unavailable
+	dead := memo.graph.Candidates()
+	r.Blocks = memo.graph.Len()
+	r.Live = r.Blocks - len(dead)
 	r.Reclaimable = len(dead)
 	for _, size := range dead {
 		r.ReclaimableBytes += int64(size)
@@ -175,16 +119,16 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 		}
 		return 1
 	})
-	for _, key := range order {
-		if err := ctx.Err(); err != nil {
+	// Bound the number of WAL pairs that a queued reader waits behind.
+	// Roots precede children, so a new reader between groups either sees
+	// an intact generation or an already retired root.
+	for group := range slices.Chunk(order, 16) {
+		if err := t.retire(port, group); err != nil {
 			return r, err
 		}
-		if err := port.Retire(w.archive.prefix+managedPrefix+key, key[len(key)-64:]); err != nil {
-			return r, err
-		}
-		r.Retired++
-		r.RetiredBytes += int64(dead[key])
 	}
+	memo.graph.Commit()
+	port.Memo = memo
 	return r, nil
 }
 
@@ -194,4 +138,97 @@ func digest(s string) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil && strings.ToLower(s) == s
+}
+
+func (t *traversal) rebuild(port *maintenance.Port) error {
+	ctx, scope := t.ctx, t.w.archive.prefix
+	branchPins := map[string]bool{}
+	err := port.Walk(ctx, scope, branch.BasisPrefix, func(k string, n uint64, v temporal.Version, _ uint64) error {
+		if n != 1 || k != branch.BasisPrefix+v.PersistedHash {
+			return ErrCorrupt
+		}
+		snap, err := branch.BasisSnapshot(v.Payload)
+		if err != nil {
+			return err
+		}
+		branchPins[snap] = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	t.branches = len(branchPins)
+	for id := range branchPins {
+		t.pins[id] = true
+	}
+
+	err = port.Walk(ctx, scope, managedPrefix, func(k string, n uint64, v temporal.Version, cur uint64) error {
+		key := strings.TrimPrefix(k, managedPrefix)
+		if n != 1 || (key != semantic.SurveyBlockKey(v.PersistedHash) && key != viewPrefix+v.PersistedHash) {
+			return ErrCorrupt
+		}
+		return t.graph.Add(key, len(v.Payload))
+	})
+	if err != nil {
+		return err
+	}
+
+	var keep []catalogHead
+
+	err = port.Walk(ctx, scope, headPrefix, func(k string, n uint64, v temporal.Version, cur uint64) error {
+		if cur == 0 || !digest(strings.TrimPrefix(k, headPrefix)) {
+			return ErrCorrupt
+		}
+		// Ignore a staged head without its publication pointer.
+		if n > cur {
+			return nil
+		}
+		h, err := readHead(v.Payload)
+		if err != nil {
+			return err
+		}
+		if n == cur {
+			t.heads[k] = cur
+		}
+		if !h.Managed {
+			return nil
+		}
+		root := semantic.SurveyBlockKey(h.Survey)
+		t.roots[root] = true
+		if cur-n < max(t.policy.KeepLast, 1) || t.pins[h.Snapshot] {
+			if !t.graph.Has(root) && n != cur {
+				// Widening retention cannot bring back retired generations.
+				t.unavailable++
+				return nil
+			}
+			keep = append(keep, h)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for _, h := range keep {
+		if err := t.apply(h, 1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *traversal) retire(port *maintenance.Port, keys []string) error {
+	port.Readers.Lock()
+	defer port.Readers.Unlock()
+	for _, key := range keys {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		if err := port.Retire(t.w.archive.prefix+managedPrefix+key, key[len(key)-64:]); err != nil {
+			return err
+		}
+		t.report.Retired++
+		t.report.RetiredBytes += int64(t.graph.Candidates()[key])
+	}
+	return nil
 }

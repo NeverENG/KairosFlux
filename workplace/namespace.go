@@ -51,6 +51,11 @@ func (n *namespace) PutVersionedIf(key string, expected uint64, data []byte, at 
 		if port := maintenance.Open(n.db, n.prefix); port != nil {
 			port.Gate.RLock()
 			defer port.Gate.RUnlock()
+			seq, ok, err := n.db.PutVersionedIf(n.prefix+key, expected, data, at, source, schema)
+			if ok || err != nil {
+				port.Record(key, seq, len(data), err)
+			}
+			return seq, ok, err
 		}
 	}
 	return n.db.PutVersionedIf(n.prefix+key, expected, data, at, source, schema)
