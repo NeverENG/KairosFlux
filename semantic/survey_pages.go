@@ -2,88 +2,13 @@ package semantic
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
-	"github.com/ChronoBrew/KairosFlux/internal/immutable"
-	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
-// Split by hash prefix, never by rank. A new token cannot shift the
-// boundaries of unrelated leaves. Only leaf addresses need persistence.
 const pageCapacity = 128
 
-type rankedToken struct {
-	digest [32]byte
-	token  string
-}
-
-func sealColumn(ctx context.Context, a evidence.Archive, c *column) (savedColumn, error) {
-	col := savedColumn{Kinds: c.field.Kinds}
-	if len(c.counts) <= pageCapacity {
-		col.Tokens = c.counts
-		return col, nil
-	}
-	entries := make([]rankedToken, 0, len(c.counts))
-	for k := range c.counts {
-		entries = append(entries, rankedToken{sha256.Sum256([]byte(k)), k})
-	}
-	batch := make([]immutable.Record, 0, immutable.BatchSize)
-	flush := func() error {
-		err := immutable.PutAll(ctx, a, "semantic-survey", batch)
-		batch = batch[:0]
-		return err
-	}
-	var split func([]rankedToken, int) error
-	split = func(part []rankedToken, bit int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if len(part) > pageCapacity {
-			if bit == 256 {
-				return evidence.ErrEvidence
-			}
-			i := 0
-			for j := range part {
-				if part[j].digest[bit/8]&(128>>(bit%8)) == 0 {
-					part[i], part[j] = part[j], part[i]
-					i++
-				}
-			}
-			if i > 0 {
-				if err := split(part[:i], bit+1); err != nil {
-					return err
-				}
-			}
-			if i < len(part) {
-				return split(part[i:], bit+1)
-			}
-			return nil
-		}
-		counts := make(map[string]int, len(part))
-		for _, e := range part {
-			counts[e.token] = c.counts[e.token]
-		}
-		raw, err := json.Marshal(counts)
-		if err != nil {
-			return err
-		}
-		id := temporal.HashPayload(raw)
-		col.Pages = append(col.Pages, id)
-		batch = append(batch, immutable.Record{Key: surveyPrefix + id, Hash: id, Data: raw})
-		if len(batch) == cap(batch) {
-			return flush()
-		}
-		return nil
-	}
-	if err := split(entries, 0); err != nil {
-		return savedColumn{}, err
-	}
-	return col, flush()
-}
-
-func (c *savedColumn) expand(ctx context.Context, a evidence.Reader) error {
+func (c *savedColumn) expandLegacy(ctx context.Context, a evidence.Reader) error {
 	if len(c.Pages) == 0 {
 		return nil
 	}
@@ -112,33 +37,91 @@ func (c *savedColumn) expand(ctx context.Context, a evidence.Reader) error {
 	return nil
 }
 
-// SurveyBlocks lists the immutable closure without rebuilding posting lists.
-// Leaf bytes are checked by the archive inventory during collection.
-func SurveyBlocks(ctx context.Context, a evidence.Reader, id, snapshot string) ([]string, error) {
+// WalkSurvey applies one incoming edge at a time. Returning false skips
+// the subtree of a shared block. Leaves are never read by this traversal.
+func WalkSurvey(ctx context.Context, a evidence.Reader, id, snapshot string, edge func(string) (bool, error)) error {
+	enter := func(id string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if len(id) != 64 {
+			return false, evidence.ErrEvidence
+		}
+		return edge(SurveyBlockKey(id))
+	}
+	var directory func(string, int) error
+	directory = func(id string, depth int) error {
+		if depth >= 256 {
+			return evidence.ErrEvidence
+		}
+		ok, err := enter(id)
+		if err != nil || !ok {
+			return err
+		}
+		var page []string
+		if err := readSurvey(a, id, &page); err != nil {
+			return err
+		}
+		if len(page) < 3 || len(page) > 127 || page[0] != ":" {
+			return evidence.ErrEvidence
+		}
+		for _, tag := range page {
+			if tag == "" || tag == ":" {
+				continue
+			}
+			if tag[0] == '+' {
+				if err := directory(tag[1:], depth+directoryBits); err != nil {
+					return err
+				}
+			} else if _, err := enter(tag); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	ok, err := enter(id)
+	if err != nil || !ok {
+		return err
+	}
 	var root surveyRoot
 	if err := readSurvey(a, id, &root); err != nil {
-		return nil, err
+		return err
 	}
 	if root.Snapshot != snapshot {
-		return nil, evidence.ErrEvidence
+		return evidence.ErrEvidence
 	}
-	keys := []string{surveyPrefix + id}
 	for _, fid := range root.Families {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		ok, err := enter(fid)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
 		}
 		var f savedFamily
 		if err := readSurvey(a, fid, &f); err != nil {
-			return nil, err
+			return err
 		}
-		keys = append(keys, surveyPrefix+fid)
 		for _, c := range f.Columns {
 			for _, page := range c.Pages {
-				keys = append(keys, surveyPrefix+page)
+				if _, err := enter(page); err != nil {
+					return err
+				}
+			}
+			if c.Directory != "" {
+				if err := directory(c.Directory, 0); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return keys, nil
+	return nil
+}
+
+func SurveyBlocks(ctx context.Context, a evidence.Reader, id, snapshot string) ([]string, error) {
+	var keys []string
+	err := WalkSurvey(ctx, a, id, snapshot, func(k string) (bool, error) { keys = append(keys, k); return true, nil })
+	return keys, err
 }
 
 // SurveyBlockKey resolves an immutable survey address within its owning archive.

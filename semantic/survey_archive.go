@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/ChronoBrew/KairosFlux/belief"
@@ -35,6 +36,7 @@ type savedFamily struct {
 
 type savedColumn struct {
 	Kinds, Tokens map[string]int
+	Directory     string   `json:",omitempty"`
 	Pages         []string `json:",omitempty"`
 }
 
@@ -44,6 +46,16 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 	if s == nil || s.previous == nil || s.groups == nil || a == nil {
 		return "", belief.ErrInvalid
 	}
+	// Reusing clean paths is valid only within the same archive instance.
+	if s.owner != nil && (reflect.TypeOf(a).Kind() != reflect.Pointer || s.owner != a) {
+		for _, g := range s.groups {
+			g.sealed = ""
+			for _, c := range g.columns {
+				c.tree, c.before = nil, nil
+			}
+		}
+	}
+	s.owner = a
 	root := surveyRoot{Snapshot: s.previous.ID(), Revision: s.model.Revision, Domain: s.domain, MinDistinct: s.minDistinct}
 	for _, f := range slices.SortedFunc(maps.Keys(s.groups), compareFamily) {
 		if err := ctx.Err(); err != nil {
@@ -68,7 +80,7 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 		}
 		block := savedFamily{f, g.rows, make(map[string]savedColumn, len(g.columns))}
 		for path, c := range g.columns {
-			col, err := sealColumn(ctx, a, c)
+			col, err := c.persist(ctx, a)
 			if err != nil {
 				return "", err
 			}
@@ -138,6 +150,7 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 	}
 	s := m.Survey(root.Domain, root.MinDistinct)
 	s.previous = snap
+	s.owner = a
 	s.groups = map[Family]*familyStats{}
 	s.index = newTokenIndex()
 	for _, block := range root.Families {
@@ -153,7 +166,8 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 		}
 		g := &familyStats{sealed: block, rows: f.Rows, columns: map[string]*column{}}
 		for path, col := range f.Columns {
-			if err := col.expand(ctx, a); err != nil {
+			tree, err := col.restore(ctx, a)
+			if err != nil {
 				return nil, Catalog{}, err
 			}
 			present := total(col.Kinds, f.Rows)
@@ -161,7 +175,7 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 			if !valid(path) || present < 1 || usable < 0 {
 				return nil, Catalog{}, evidence.ErrEvidence
 			}
-			g.columns[path] = &column{field: Field{Path: path, Kinds: col.Kinds, Present: present, Usable: usable}, counts: col.Tokens}
+			g.columns[path] = &column{field: Field{Path: path, Kinds: col.Kinds, Present: present, Usable: usable}, counts: col.Tokens, tree: tree}
 		}
 		s.groups[f.Family] = g
 	}

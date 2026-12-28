@@ -30,6 +30,8 @@ type Catalog struct {
 type column struct {
 	field  Field
 	counts map[string]int
+	tree   *radix
+	before map[string]int
 }
 type familyStats struct {
 	sealed  string // last verified immutable block, cleared on edits
@@ -50,7 +52,7 @@ func (f *familyStats) add(attrs map[string]Scalar) {
 		c.field.Kinds[v.Kind]++
 		if v.Token != "" {
 			c.field.Usable++
-			c.counts[v.Token]++
+			c.setCount(v.Token, c.counts[v.Token]+1)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 // Survey retains only the current snapshot and its token statistics.
 // Use one sequential owner per investigation. Returned catalogs are detached.
 type Survey struct {
+	owner       evidence.Reader
 	model       Model
 	domain      string
 	minDistinct int
@@ -156,10 +157,7 @@ func (f *familyStats) remove(attrs map[string]Scalar) bool {
 		}
 		if v.Token != "" {
 			c.field.Usable--
-			c.counts[v.Token]--
-			if c.counts[v.Token] == 0 {
-				delete(c.counts, v.Token)
-			}
+			c.setCount(v.Token, c.counts[v.Token]-1)
 		}
 		if c.field.Present == 0 {
 			delete(f.columns, path)
