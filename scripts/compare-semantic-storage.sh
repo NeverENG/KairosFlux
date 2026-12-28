@@ -66,3 +66,14 @@ for side in base candidate; do
   }
   grep -E 'incremental_bench_test.go:|^--- PASS' "$results/$side.log"
 done
+if [[ "$mode" == recovery ]]; then
+  cp "$work/candidate/workplace/publication_bench_test.go" "$work/base/workplace/"
+  for side in base candidate; do
+    echo "publication $side"
+    (cd "$work/$side" && KF_PUBLICATION_PROBE=1 go test ./workplace -count=1 -run '^TestPublicationDuringInventory$' -v) >"$results/$side-publication.log" 2>&1 || {
+      tail -40 "$results/$side-publication.log" >&2
+      exit 1
+    }
+    grep -E 'publication_bench_test.go:|^--- PASS' "$results/$side-publication.log"
+  done
+fi
