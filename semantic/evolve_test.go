@@ -7,6 +7,7 @@ import (
 	"time"
 
 	kf "github.com/ChronoBrew/KairosFlux"
+	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/profile"
 	"github.com/ChronoBrew/KairosFlux/profile/attribution"
@@ -69,5 +70,78 @@ func TestEvolvePayment(t *testing.T) {
 		if err != nil || d.Result == nil || d.Result.Value != want {
 			t.Fatal(d, err)
 		}
+	}
+}
+
+// A source with a hole behind the committed head cannot justify skipping
+// straight to a proof that happens to agree with the old conclusion.
+type missingPayment struct{ *kf.Engine }
+
+func (s missingPayment) GetVersion(key string, seq uint64) (evidence.Version, bool, error) {
+	if key == "txn/1" && seq == 3 {
+		return evidence.Version{}, false, nil
+	}
+	return s.Engine.GetVersion(key, seq)
+}
+
+func TestEvolveReopen(t *testing.T) {
+	r := replayCase{Dir: t.TempDir()}
+	bind := func(t *testing.T, in replayInputs) (attribution.Feed, attribution.Plan) {
+		t.Helper()
+		var calls int
+		return attribution.Feed{Store: in.archive.(*kf.Engine), Name: "restart"}, attribution.Plan{
+			Seed: r.Paid, Rules: replayRules(&calls),
+			Bindings: attribution.Bindings{Model: semantic.KV(), Definition: paymentDefinition(t, &calls), Base: in.pins, Events: in.pins, Studies: in.studies},
+			Inputs:   []evolution.Input{{Source: "payments", Key: "txn/1", Store: in.pins.(*kf.Engine)}},
+		}
+	}
+	if !t.Run("commit and close", func(t *testing.T) {
+		in := r.publish(t)
+		f, p := bind(t, in)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		p.Committed = func(n uint64, _ attribution.Report) {
+			if n == 2 {
+				cancel()
+			}
+		}
+		if err := f.Evolve(ctx, p); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		for i, v := range []string{"reversed", "paid"} {
+			if _, err := in.pins.(*kf.Engine).PutVersioned("txn/1", []byte(v), int64(i+3), "billing", 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}) {
+		return
+	}
+	db := r.store(t, "pins", false)
+	f, p := bind(t, replayInputs{archive: r.store(t, "archive", false), pins: db, studies: map[string]evidence.Archive{
+		"registry": r.store(t, "registry", false), "billing": r.store(t, "billing", false),
+	}})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	p.Seed = "" // no bootstrap checkpoint available on this process
+	p.Inputs[0].Store = missingPayment{db}
+	if err := f.Evolve(ctx, p); !errors.Is(err, evidence.ErrEvidence) {
+		t.Fatal(err)
+	}
+	if n, _, err := f.Head(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	p.Inputs[0].Store = db
+	count := 0
+	p.Committed = func(n uint64, report attribution.Report) {
+		count++
+		if n != uint64(2+count) || report.Withdrawn["payer/0"] == "" {
+			t.Error(n, report.Withdrawn)
+		}
+		if n == 4 {
+			cancel()
+		}
+	}
+	if err := f.Evolve(ctx, p); !errors.Is(err, context.Canceled) || count != 2 {
+		t.Fatal(count, err)
 	}
 }

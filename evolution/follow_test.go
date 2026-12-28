@@ -96,3 +96,71 @@ func TestOnlyPublishedHeadsWake(t *testing.T) {
 		t.Fatal(err, got)
 	}
 }
+
+func TestConcurrentSourcesWithSameKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	open := func() *kf.Engine {
+		db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	dst := open()
+	const key = "event:1"
+	var inputs []evolution.Input
+	var sources []evidence.Source
+	for _, name := range []string{"views", "orders"} {
+		inputs = append(inputs, evolution.Input{Source: name, Key: key, Store: open()})
+		sources = append(sources, evidence.Source{Cut: evidence.Cut{Name: name, Position: "empty"}})
+	}
+	first, err := evidence.Capture(ctx, dst, evidence.Scope{Name: "book", Until: 100}, sources...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const perSource = 32
+	done := make(chan error, len(inputs))
+	previous := first
+	count := 0
+	err = evolution.Follow(ctx, first, dst, inputs, func(ctx context.Context, next *evidence.Snapshot) error {
+		if next == first {
+			for _, in := range inputs {
+				go func() {
+					for n := 1; n <= perSource; n++ {
+						if _, err := in.Store.(*kf.Engine).PutVersioned(key, []byte(in.Source), int64(n), "test", 1); err != nil {
+							done <- err
+							return
+						}
+					}
+					done <- nil
+				}()
+			}
+			return nil
+		}
+		delta, err := previous.Diff(next)
+		if err != nil || len(delta.Changes) != 1 {
+			t.Fatal(delta, err)
+		}
+		c := delta.Changes[0]
+		data, err := next.Resolve(c.After)
+		if err != nil || string(data) != c.After.Source || c.After.Seq != c.Before.Seq+1 || c.After.Key != key {
+			t.Fatal(c, err)
+		}
+		previous = next
+		count++
+		if count == perSource*len(inputs) {
+			cancel()
+		}
+		return nil
+	})
+	for range inputs {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(err, context.Canceled) || count != perSource*len(inputs) {
+		t.Fatal(count, err)
+	}
+}
