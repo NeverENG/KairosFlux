@@ -53,10 +53,9 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 	}
 	rules := slices.Clone(p.Rules)
 	survey := i.model.Survey(p.Domain, p.MinDistinct)
-	var previous *evidence.Snapshot
-	var graph *dependency.Graph
+	var current Update
 	var j *journal
-	var restored Update
+
 	if p.CatalogName != "" {
 		var err error
 		j, err = i.journal(w, p)
@@ -68,32 +67,21 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 			return err
 		}
 		if err == nil {
-			survey, restored, previous, graph = saved, u, u.Snapshot, u.Graph
+			survey, current = saved, u
 		}
 	}
 	return semantic.Observe(ctx, subs, func(ctx context.Context, rows []evidence.Source) error {
-		if restored.Snapshot != nil {
-			// Observe positions include the selection contract and every pin.
-			views := restored.Snapshot.Sources()
-			same := len(views) == len(rows)
-			for _, row := range rows {
-				if views[row.Name].Position() != row.Position {
-					same = false
-					break
-				}
-			}
-			saved := restored
-			restored = Update{}
-			if same {
-				return accept(ctx, saved)
-			}
+		if current.Generation != 0 && sameSelection(current.Snapshot, rows) {
+			saved := current
+			current = Update{Snapshot: saved.Snapshot, Graph: saved.Graph}
+			return accept(ctx, saved)
 		}
 		var u Update
 		var err error
-		if previous == nil {
+		if current.Snapshot == nil {
 			u.Snapshot, err = w.Capture(ctx, p.Scope, rows...)
 		} else {
-			u.Snapshot, err = previous.Advance(ctx, w.Archive(), rows...)
+			u.Snapshot, err = current.Snapshot.Advance(ctx, w.Archive(), rows...)
 		}
 		if err != nil {
 			return err
@@ -116,11 +104,11 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 			return err
 		}
 		in := dependency.Input{Snapshot: u.Snapshot, Projections: []dependency.Projection{projection}}
-		if graph == nil {
+		if current.Graph == nil {
 			u.Graph, err = dependency.Build(ctx, in, rules...)
 			u.Dependencies.After = u.Snapshot.ID()
 		} else {
-			u.Graph, u.Dependencies, err = graph.Refresh(ctx, in)
+			u.Graph, u.Dependencies, err = current.Graph.Refresh(ctx, in)
 		}
 		if err != nil {
 			return err
@@ -133,7 +121,22 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 		if err := accept(ctx, u); err != nil {
 			return err
 		}
-		previous, graph = u.Snapshot, u.Graph
+		current = Update{Snapshot: u.Snapshot, Graph: u.Graph}
 		return nil
 	})
+}
+
+// Observe positions bind the selection contract and all pins. Comparing
+// them at startup avoids republishing an unchanged recovered generation.
+func sameSelection(s *evidence.Snapshot, rows []evidence.Source) bool {
+	views := s.Sources()
+	if len(views) != len(rows) {
+		return false
+	}
+	for _, row := range rows {
+		if views[row.Name].Position() != row.Position {
+			return false
+		}
+	}
+	return true
 }

@@ -22,10 +22,12 @@ var interrupted = errors.New("interrupt catalog publication")
 
 type catalogStore struct {
 	*kf.Engine
-	interrupt    bool
-	hideSurvey   bool
-	familyWrites atomic.Int64
-	reads        atomic.Int64
+	interrupt      bool
+	hideSurvey     bool
+	familyWrites   atomic.Int64
+	familyAttempts atomic.Int64
+	views          atomic.Int64
+	reads          atomic.Int64
 }
 
 func (d *catalogStore) PutVersionedIf(k string, seq uint64, raw []byte, at int64, source string, version uint32) (uint64, bool, error) {
@@ -33,8 +35,14 @@ func (d *catalogStore) PutVersionedIf(k string, seq uint64, raw []byte, at int64
 		return 0, false, interrupted
 	}
 	n, ok, err := d.Engine.PutVersionedIf(k, seq, raw, at, source, version)
-	if ok && source == "semantic-survey" && strings.Contains(string(raw), `"Columns":`) {
-		d.familyWrites.Add(1)
+	if ok && source == "catalog-view" {
+		d.views.Add(1)
+	}
+	if source == "semantic-survey" && strings.Contains(string(raw), `"Columns":`) {
+		d.familyAttempts.Add(1)
+		if ok {
+			d.familyWrites.Add(1)
+		}
 	}
 	return n, ok, err
 }
@@ -194,8 +202,8 @@ func TestPersistentCatalog(t *testing.T) {
 		t.Fatal("partial publication", err)
 	}
 	db.interrupt = false
-	if db.familyWrites.Load() != 3 {
-		t.Fatal("unchanged family rewritten", db.familyWrites.Load())
+	if db.familyWrites.Load() != 3 || db.familyAttempts.Load() != 3 {
+		t.Fatal("unchanged family rewritten", db.familyWrites.Load(), db.familyAttempts.Load())
 	}
 	reopen()
 	read(1)
@@ -210,6 +218,12 @@ func TestPersistentCatalog(t *testing.T) {
 	read(3)
 	put("sensors", "unit:b", `{"id":"n1"}`, 3)
 	check(4, true, 1)
+	blocks, views := db.familyAttempts.Load(), db.views.Load()
+	put("sensors", "unit:b", `{"id":"n1"}`, 4)
+	check(5, true, 0)
+	if db.familyAttempts.Load() != blocks || db.views.Load() != views {
+		t.Fatal("identical version rewrote catalog")
+	}
 	after := storage.ReadCompactionStats()
 	t.Logf("flush=%d merge=%d", after.FlushBytes-before.FlushBytes, after.CompactionBytes-before.CompactionBytes)
 	if after.CompactionBytes <= before.CompactionBytes {

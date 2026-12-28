@@ -49,6 +49,22 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 			return "", err
 		}
 		g := s.groups[f]
+		// Save can target another archive. Verify the old block there before
+		// reusing its address without serializing the histograms again.
+		if g.sealed != "" {
+			key := surveyPrefix + g.sealed
+			v, ok, err := a.GetVersion(key, 1)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				if v.LogicalKey != key || v.Seq != 1 || v.PayloadHash() != g.sealed || v.PersistedHash != "" && v.PersistedHash != g.sealed {
+					return "", evidence.ErrEvidence
+				}
+				root.Families = append(root.Families, g.sealed)
+				continue
+			}
+		}
 		block := savedFamily{f, g.rows, make(map[string]savedColumn, len(g.columns))}
 		for path, c := range g.columns {
 			block.Columns[path] = savedColumn{c.field.Kinds, c.counts}
@@ -57,6 +73,7 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		g.sealed = id
 		root.Families = append(root.Families, id)
 	}
 	for rel, score := range s.index.scores {
@@ -129,7 +146,7 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 		if _, ok := sources[f.Family.Source]; !ok || !valid(f.Family.Template) || f.Rows < 1 || s.groups[f.Family] != nil {
 			return nil, Catalog{}, evidence.ErrEvidence
 		}
-		g := &familyStats{rows: f.Rows, columns: map[string]*column{}}
+		g := &familyStats{sealed: block, rows: f.Rows, columns: map[string]*column{}}
 		for path, col := range f.Columns {
 			present := total(col.Kinds, f.Rows)
 			usable := total(col.Tokens, present)

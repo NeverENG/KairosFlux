@@ -143,6 +143,7 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 }
 
 func (f *familyStats) remove(attrs map[string]Scalar) bool {
+	f.sealed = ""
 	for path, v := range attrs {
 		c := f.columns[path]
 		if c == nil || c.field.Kinds[v.Kind] == 0 || v.Token != "" && c.counts[v.Token] == 0 {

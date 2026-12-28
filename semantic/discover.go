@@ -32,11 +32,13 @@ type column struct {
 	counts map[string]int
 }
 type familyStats struct {
+	sealed  string // last verified immutable block, cleared on edits
 	rows    int
 	columns map[string]*column
 }
 
 func (f *familyStats) add(attrs map[string]Scalar) {
+	f.sealed = ""
 	f.rows++
 	for path, v := range attrs {
 		c := f.columns[path]
