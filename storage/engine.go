@@ -28,12 +28,13 @@ import (
 // 读顺序 active → dirty → SSTable；写入受字节级信用背压约束，超预算即阻塞等待 flush
 // 归还信用。后台两个协程分别负责 flush 与 compaction。
 type Engine struct {
-	termPrefetch atomic.Bool
-	termChanges  *[termWindow]termChange
-	termEpoch    uint64 // protected by mu; increments on every projected overlay change
-	active       *SkipList
-	dirty        *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
-	mu           sync.RWMutex
+	termPrefetch    atomic.Bool
+	termChanges     *[termWindow]termChange
+	partitionEpochs *[4096]uint64
+	termEpoch       uint64 // protected by mu; increments on every projected overlay change
+	active          *SkipList
+	dirty           *SkipList // 正在 flush 中的不可变表，可能仍包含未 flush 的旧数据（供 Get 回退查询）
+	mu              sync.RWMutex
 
 	// flushCh 与 compactCh 是纯信号：值不携带信息，故用 struct{}。缓冲 1 + 非阻塞发送
 	// 合并唤醒。独立累计成功发布次数，避免繁忙的合并线程漏掉后续工作。
@@ -447,6 +448,11 @@ func (m *Engine) retireDirty(before uint64) {
 	// readers still saw dirty on top. Retiring it can reveal another value.
 	if before != m.sst.untracked.Load() {
 		m.termEpoch += termWindow + 1
+		if m.partitionEpochs != nil {
+			for i := range m.partitionEpochs {
+				m.partitionEpochs[i] = m.termEpoch
+			}
+		}
 	}
 }
 

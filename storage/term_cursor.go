@@ -135,7 +135,15 @@ func (c *TermCursor) cached(ctx context.Context, prev *termPrefix, maxRows int, 
 		return nil, TermStamp{}, ProbeStats{}, os.ErrClosed
 	}
 	current := m.termView()
-	ok := m.unchanged(prev, current)
+	// A cold partition can outlive the global write ring. Use the exact
+	// term fence when its bucket changed, including hash collisions.
+	ok := current == prev.view
+	if !ok && m.partitionEpochs != nil && prev.view.untracked == current.untracked {
+		ok = m.partitionEpochs[m.partitionSlot([]byte(c.terms[0]))] <= prev.view.epoch
+	}
+	if !ok {
+		ok = m.unchanged(prev, current)
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, TermStamp{}, ProbeStats{}, nil

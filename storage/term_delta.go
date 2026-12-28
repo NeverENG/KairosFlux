@@ -32,6 +32,18 @@ func (m *Engine) recordTermChange(key []byte, terms signature) {
 	}
 	m.termChanges[m.termEpoch%termWindow] = termChange{maphash.Bytes(termKeySeed, key), terms}
 	m.termEpoch++
+	// Keep a bounded record of the latest write to each prefix bucket.
+	// A collision can only force another probe, never justify a stale read.
+	if n := m.opts.Projection.PartitionBytes; n > 0 && len(key) >= n {
+		if m.partitionEpochs == nil {
+			m.partitionEpochs = new([4096]uint64)
+		}
+		m.partitionEpochs[m.partitionSlot(key[:n])] = m.termEpoch
+	}
+}
+
+func (m *Engine) partitionSlot(prefix []byte) uint64 {
+	return maphash.Bytes(termKeySeed, prefix) % uint64(len(m.partitionEpochs))
 }
 
 // A filter's answer depends on old physical candidates (even hidden ones)

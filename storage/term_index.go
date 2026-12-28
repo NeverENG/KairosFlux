@@ -14,6 +14,10 @@ import (
 // whenever tokenization changes. A projection error keeps a row unprunable.
 type Projection struct {
 	Revision string
+	// PartitionBytes reserves the first query argument for an exact physical
+	// key prefix. All anchors must share that prefix. Zero keeps flat queries.
+	// Include this choice in Revision to invalidate old stripes.
+	PartitionBytes int
 	// Optional visibility join. Anchors resolve against the same pinned view
 	// as their candidates. An absent or tombstoned anchor is passed as nil.
 	Anchor  func(key []byte) string
@@ -27,7 +31,7 @@ type Projection struct {
 }
 
 func (p Projection) enabled() bool {
-	return p.Revision != "" && p.Terms != nil && (p.Anchor == nil) == (p.Visible == nil)
+	return p.PartitionBytes >= 0 && p.Revision != "" && p.Terms != nil && (p.Anchor == nil) == (p.Visible == nil)
 }
 
 // The same 128 bits are row-major in memory and column-major on disk.
@@ -55,6 +59,9 @@ func (s signature) columns(visit func(int)) {
 func (p Projection) project(k, v []byte) (s signature) {
 	if v != nil && p.enabled() && p.Terms(k, v, s.add) != nil {
 		return signature{^uint64(0), ^uint64(0)}
+	}
+	if n := p.PartitionBytes; n > 0 && len(k) >= n && s != (signature{}) {
+		s.add(string(k[:n]))
 	}
 	return s
 }

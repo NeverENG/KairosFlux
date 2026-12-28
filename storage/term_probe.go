@@ -54,12 +54,13 @@ type termRow struct {
 }
 
 type probe struct {
-	view    termView
-	project Projection
-	buffer  *bufio.Reader
-	want    signature
-	columns []uint8
-	stats   ProbeStats
+	partition []byte
+	view      termView
+	project   Projection
+	buffer    *bufio.Reader
+	want      signature
+	columns   []uint8
+	stats     ProbeStats
 	// Only possible hits survive each generation.
 	hits    map[string][]byte
 	anchors map[string][]byte
@@ -82,6 +83,13 @@ func (m *Engine) probeTerms(ctx context.Context, prev *termPrefix, maxRows int, 
 	}
 	for _, t := range terms {
 		p.want.add(t)
+	}
+	if n := project.PartitionBytes; n > 0 {
+		if len(terms) < 2 || len(terms[0]) != n {
+			return nil, p.stats, ErrProjection
+		}
+		p.partition = []byte(terms[0])
+		terms = terms[1:]
 	}
 	next, err := p.collect(ctx, m, prev, revision)
 	if err != nil {
@@ -324,12 +332,19 @@ func (p *probe) capture(ctx context.Context, m *Engine, files []*SSTableMeta) ([
 			size += sl.size
 		}
 	}
+	if len(p.partition) > 0 {
+		size = min(size, 64)
+	}
 	mem := make([]termRow, 0, size)
 	for _, sl := range []*SkipList{m.dirty, m.active} {
 		if sl == nil {
 			continue
 		}
-		for node := sl.head.Next[0]; node != nil; node = node.Next[0] {
+		node := sl.head.Next[0]
+		if len(p.partition) > 0 {
+			node = sl.firstGTE(p.partition)
+		}
+		for ; node != nil && bytes.HasPrefix(node.Key, p.partition); node = node.Next[0] {
 			if len(mem)%256 == 0 {
 				if err := ctx.Err(); err != nil {
 					m.mu.RUnlock()
@@ -427,6 +442,9 @@ func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision strin
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if !bytes.HasPrefix(it.Key(), p.partition) {
+				continue
+			}
 			p.apply(it, p.anchors == nil && p.project.project(it.Key(), it.Value()).covers(p.want))
 		}
 		if it.Err() != nil {
@@ -477,6 +495,13 @@ func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision strin
 				indexed = p.masks(f, seed, i, masks[:min(stripeBlocks, len(blocks)-i)])
 			}
 		}
+		// The previous last key bounds the next block from below. Mixed
+		// boundary blocks still require exact per-row prefix checks.
+		if n := len(p.partition); n > 0 && (bytes.Compare(blocks[i].LastKey, p.partition) < 0 ||
+			i > 0 && len(blocks[i-1].LastKey) >= n && bytes.Compare(blocks[i-1].LastKey[:n], p.partition) > 0) {
+			p.stats.BlocksSkipped++
+			continue
+		}
 		mask := masks[i%stripeBlocks]
 		if p.anchors != nil {
 			if !shadows[i] {
@@ -501,6 +526,10 @@ func (p *probe) scanWithMatches(ctx context.Context, t termTable, revision strin
 		it.r.Reset(io.NewSectionReader(t.file, start, end-start))
 		row := 0
 		for it.Next() {
+			if !bytes.HasPrefix(it.Key(), p.partition) {
+				row++
+				continue
+			}
 			candidate := mask&(1<<row) != 0
 			if !indexed && p.anchors == nil {
 				candidate = p.project.project(it.Key(), it.Value()).covers(p.want)
