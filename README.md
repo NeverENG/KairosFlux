@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Persistent reachability and lazy statistics (Chinese)](docs/proposals/021-persistent-reachability.md) · Recover reference counts from checked WAL-backed pages and query one term without opening the entire survey. [Cold-start measurements](docs/reports/2026-12-28-lazy-recovery.md)
+
 [Incremental semantic storage (Chinese)](docs/proposals/020-incremental-semantic-storage.md) · Revise one histogram path and transfer live references across catalog generations. [Ten-million-term measurements](docs/reports/2026-12-28-incremental-storage.md)
 
 [Semantic compaction (Chinese)](docs/proposals/019-semantic-compaction.md) · Share high-cardinality statistics across generations and retain catalog history for active branches and snapshots.

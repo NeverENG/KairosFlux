@@ -57,6 +57,7 @@ QuantBrew（Rust）───┘                                      │
 | 能力 | 当前范围 |
 | --- | --- |
 | 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
+| [持久化可达性与按需语义存储](docs/proposals/021-persistent-reachability.md) | 恢复检查点后追赶目录变更，按路径读取词频。[千万词项冷启动对照](docs/reports/2026-12-28-lazy-recovery.md) |
 | [增量语义存储](docs/proposals/020-incremental-semantic-storage.md) | 按词项更新统计路径，增量维护目录可达性。[千万词项实测](docs/reports/2026-12-28-incremental-storage.md) |
 | [语义压缩](docs/proposals/019-semantic-compaction.md) | 按快照和分支保留历史目录，跨代共享高基数统计页，在 LSM 合并后回收不可达块 |
 | [持久化语义目录](docs/proposals/018-persistent-semantic-catalog.md) | 直接读取已发布认知，恢复调查与依赖图，按词项变化修订跨源候选关系 |

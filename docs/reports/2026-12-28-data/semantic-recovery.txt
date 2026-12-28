@@ -1,0 +1,51 @@
+baseline=d4962b497892706c93e131604c8aa225047cf39a
+candidate=72b028e214013f13bf758e4d69030c3058cb63df
+terms=10000000
+go version go1.26.12 darwin/arm64
+publication fixture=736894f
+base
+    incremental_bench_test.go:81: terms=10000000 step=0 elapsed=45.579822667s get=0 put=133735 created=133735 submitted=128505290 written=128505290 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=1 elapsed=11.005834ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=2 elapsed=9.817917ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:81: terms=10000000 step=3 elapsed=9.021208ms get=0 put=5 created=5 submitted=12568 written=12568 descriptor=107
+    incremental_bench_test.go:93: files=185199013 flush=179963348 merged=622721724
+    incremental_bench_test.go:108: engine open 10.249083ms
+    incremental_bench_test.go:114: first count=4 reads=133735 elapsed=5.094198416s
+    incremental_bench_test.go:127: reopened and verified 10000000 counts in 6.424643875s
+    incremental_bench_test.go:136: edit elapsed=16.130375ms
+    incremental_bench_test.go:140: resumed get=0 put=4 (without descriptor)
+    incremental_bench_test.go:181: cold graph=105.799958ms reads=4163
+    incremental_bench_test.go:187: handoff elapsed=178.041µs reads=10 edges=326 unreachable=6
+    incremental_bench_test.go:193: full closure elapsed=72.917875ms reads=4163 edges=133736
+--- PASS: TestIncrementalScale (53.72s)
+candidate
+    incremental_bench_test.go:83: terms=10000000 step=0 elapsed=46.546292417s get=0 put=133735 created=133735 submitted=128917191 written=128917191 descriptor=160
+    incremental_bench_test.go:83: terms=10000000 step=1 elapsed=9.824917ms get=0 put=5 created=5 submitted=13485 written=13485 descriptor=160
+    incremental_bench_test.go:83: terms=10000000 step=2 elapsed=9.998667ms get=0 put=5 created=5 submitted=13485 written=13485 descriptor=160
+    incremental_bench_test.go:83: terms=10000000 step=3 elapsed=9.931833ms get=0 put=5 created=5 submitted=13485 written=13485 descriptor=160
+    incremental_bench_test.go:95: files=185630068 flush=180052191 merged=623345467
+    incremental_bench_test.go:109: engine open 13.261416ms
+    incremental_bench_test.go:123: first count=4 reads=5 elapsed=190.125µs loaded=83
+    incremental_bench_test.go:135: edit elapsed=10.511958ms reads=0 writes=4
+    incremental_bench_test.go:149: verified 10000000 updated counts in 6.260824s
+    incremental_bench_test.go:190: full graph=109.66175ms reads=4163
+    incremental_bench_test.go:207: checkpoint write=94.350459ms pages=23
+    incremental_bench_test.go:227: checkpoint restore=19.87075ms pages=23 live=133736
+    incremental_bench_test.go:232: handoff elapsed=303.625µs reads=10 edges=326 unreachable=6
+    incremental_bench_test.go:238: full closure elapsed=82.853042ms reads=4163 edges=133736
+--- PASS: TestIncrementalScale (54.67s)
+publication base
+    publication_bench_test.go:86: generation=2 delayed=false publish=14.893334ms
+    publication_bench_test.go:86: generation=3 delayed=true publish=113.164375ms
+    publication_bench_test.go:86: generation=4 delayed=true publish=110.933584ms
+    publication_bench_test.go:86: generation=5 delayed=true publish=113.06875ms
+--- PASS: TestPublicationDuringInventory (0.41s)
+publication candidate
+    publication_bench_test.go:86: generation=2 delayed=false publish=20.842292ms
+    publication_bench_test.go:86: generation=3 delayed=true publish=22.779291ms
+    publication_bench_test.go:86: generation=4 delayed=true publish=22.020459ms
+    publication_bench_test.go:86: generation=5 delayed=true publish=21.815791ms
+--- PASS: TestPublicationDuringInventory (0.38s)
+workplace catch-up
+    checkpoint_test.go:112: pass=0 restored=true scans=0 edges=28 retired=9
+    checkpoint_test.go:112: pass=1 restored=true scans=0 edges=0 retired=0
