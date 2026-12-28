@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Workplace (Chinese)](docs/proposals/016-workplace.md) · Keep version streams, evidence, branches and agent subscriptions separate within one embedded engine.
+
 [A2A quick start (Chinese)](docs/zh-CN/a2a.md) · Discover the local read-only adapter and query factor evidence over synchronous HTTP+JSON.
 
 [General-purpose kernel proposal (Chinese)](docs/proposals/003-evidence-and-profiles.md) · Events, relations, evidence and reproducible profiles over a versioned LSM.
