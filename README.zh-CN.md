@@ -57,6 +57,7 @@ QuantBrew（Rust）───┘                                      │
 | 能力 | 当前范围 |
 | --- | --- |
 | 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
+| [语义压缩](docs/proposals/019-semantic-compaction.md) | 按快照和分支保留历史目录，跨代共享高基数统计页，在 LSM 合并后回收不可达块 |
 | [持久化语义目录](docs/proposals/018-persistent-semantic-catalog.md) | 直接读取已发布认知，恢复调查与依赖图，按词项变化修订跨源候选关系 |
 | [Workplace 原生语义索引](docs/proposals/017-workplace-index.md) | 多空间共享同一 LSM，分区检索、发现未知键族并按读依赖传播认知变化 |
 | [Workplace 工作空间](docs/proposals/016-workplace.md) | 用户显式创建，在同一引擎中隔离本地版本源、证据、分支、订阅和 Agent 消费进度 |

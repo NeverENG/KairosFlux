@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Semantic compaction (Chinese)](docs/proposals/019-semantic-compaction.md) · Share high-cardinality statistics across generations and retain catalog history for active branches and snapshots.
+
 [Persistent semantic catalog (Chinese)](docs/proposals/018-persistent-semantic-catalog.md) · Browse published entities, recover rule dependencies and update cross-source matches after restart.
 
 [Workplace semantic indexing (Chinese)](docs/proposals/017-workplace-index.md) · Partition a shared LSM, discover new record families and refresh dependent rules.
