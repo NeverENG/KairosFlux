@@ -1,0 +1,37 @@
+baseline=4c3645bfd0f4a195828e093d095b82e7fef2343a
+candidate=65ffcf94449f244362748a3e1dc6bc9c086acfce
+terms=10000000
+go version go1.26.12 darwin/arm64
+base
+    agents_bench_test.go:67: terms=10000000 root=21f42302bea3938556b8028576762a2c27383234abc7f00de6912ea2a20e435f
+    agents_bench_test.go:120: agents=1 mode=hot width=1 terms/s=9578 p50=96µs p99=319.916µs alloc/term=107022 reads=49152
+    agents_bench_test.go:120: agents=1 mode=mixed width=1 terms/s=8409 p50=97.792µs p99=420.625µs alloc/term=120682 reads=49152
+    agents_bench_test.go:120: agents=1 mode=random width=1 terms/s=8078 p50=107.042µs p99=324.958µs alloc/term=168836 reads=49152
+    agents_bench_test.go:120: agents=1 mode=batch width=32 terms/s=8808 p50=3.589ms p99=4.281166ms alloc/term=168785 reads=49152
+    agents_bench_test.go:120: agents=8 mode=hot width=1 terms/s=57652 p50=124.375µs p99=467.292µs alloc/term=106238 reads=49152
+    agents_bench_test.go:120: agents=8 mode=mixed width=1 terms/s=55268 p50=129.291µs p99=489.042µs alloc/term=118759 reads=49152
+    agents_bench_test.go:120: agents=8 mode=random width=1 terms/s=49808 p50=140.667µs p99=572.417µs alloc/term=168862 reads=49152
+    agents_bench_test.go:120: agents=8 mode=batch width=32 terms/s=49160 p50=5.202334ms p99=6.121625ms alloc/term=169200 reads=49152
+    agents_bench_test.go:120: agents=32 mode=hot width=1 terms/s=61038 p50=137.666µs p99=7.65025ms alloc/term=106244 reads=49152
+    agents_bench_test.go:120: agents=32 mode=mixed width=1 terms/s=74787 p50=142.916µs p99=8.002667ms alloc/term=118791 reads=49152
+    agents_bench_test.go:120: agents=32 mode=random width=1 terms/s=59051 p50=169.5µs p99=6.12ms alloc/term=169111 reads=49152
+    agents_bench_test.go:120: agents=32 mode=batch width=32 terms/s=59680 p50=14.716708ms p99=32.16025ms alloc/term=168762 reads=49152
+--- PASS: TestAgentPoolScale (59.32s)
+candidate
+    agents_bench_test.go:67: terms=10000000 root=21f42302bea3938556b8028576762a2c27383234abc7f00de6912ea2a20e435f
+    agents_bench_test.go:120: agents=1 mode=hot width=1 terms/s=253974 p50=500ns p99=5µs alloc/term=2725 reads=175 {Budget:4194304 Resident:2169072 Protected:2160605 Entries:175 Hits:48977 Loads:175 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=1 mode=mixed width=1 terms/s=39596 p50=1.208µs p99=293.708µs alloc/term=21335 reads=3569 {Budget:4194304 Resident:4112552 Protected:2663491 Entries:359 Hits:45583 Loads:3569 Joined:0 Evictions:3210 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=1 mode=random width=1 terms/s=17672 p50=43.583µs p99=239.209µs alloc/term=90770 reads=16087 {Budget:4194304 Resident:4126186 Protected:3056513 Entries:340 Hits:33065 Loads:16087 Joined:0 Evictions:15747 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=1 mode=batch width=32 terms/s=44543 p50=677.541µs p99=1.383167ms alloc/term=90529 reads=16075 {Budget:4194304 Resident:4107299 Protected:2965087 Entries:339 Hits:17199 Loads:16075 Joined:6 Evictions:15736 Bypassed:0 Invalidated:0 Prefetched:5888}
+    agents_bench_test.go:120: agents=1 mode=serial width=32 terms/s=23449 p50=1.340667ms p99=1.820708ms alloc/term=90537 reads=16085 {Budget:4194304 Resident:4102917 Protected:3015118 Entries:337 Hits:17195 Loads:16085 Joined:0 Evictions:15748 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=8 mode=hot width=1 terms/s=1825685 p50=1.292µs p99=54.125µs alloc/term=1327 reads=175 {Budget:4194304 Resident:2169072 Protected:2151021 Entries:175 Hits:48931 Loads:175 Joined:46 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=8 mode=mixed width=1 terms/s=415146 p50=1.708µs p99=189.542µs alloc/term=19874 reads=3653 {Budget:4194304 Resident:4103894 Protected:2630972 Entries:361 Hits:45423 Loads:3653 Joined:76 Evictions:3292 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=8 mode=random width=1 terms/s=106422 p50=58.084µs p99=345.125µs alloc/term=91137 reads=16120 {Budget:4194304 Resident:4108522 Protected:3011498 Entries:338 Hits:32997 Loads:16120 Joined:35 Evictions:15782 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=8 mode=batch width=32 terms/s=111818 p50=2.128875ms p99=3.504333ms alloc/term=90921 reads=16093 {Budget:4194304 Resident:4145034 Protected:3029544 Entries:339 Hits:17154 Loads:16093 Joined:33 Evictions:15754 Bypassed:0 Invalidated:0 Prefetched:1773}
+    agents_bench_test.go:120: agents=8 mode=serial width=32 terms/s=108496 p50=2.148625ms p99=3.545125ms alloc/term=90465 reads=16081 {Budget:4194304 Resident:4132657 Protected:3031536 Entries:340 Hits:17169 Loads:16081 Joined:30 Evictions:15741 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=32 mode=hot width=1 terms/s=1497943 p50=2.708µs p99=216.083µs alloc/term=1293 reads=175 {Budget:4194304 Resident:2169072 Protected:2119393 Entries:175 Hits:48845 Loads:175 Joined:132 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=32 mode=mixed width=1 terms/s=519078 p50=2.417µs p99=908.667µs alloc/term=19406 reads=3512 {Budget:4194304 Resident:4121550 Protected:2662287 Entries:359 Hits:45516 Loads:3512 Joined:124 Evictions:3153 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=32 mode=random width=1 terms/s=121101 p50=76.917µs p99=2.123792ms alloc/term=91351 reads=16080 {Budget:4194304 Resident:4128167 Protected:3034589 Entries:339 Hits:32930 Loads:16080 Joined:142 Evictions:15741 Bypassed:0 Invalidated:0 Prefetched:0}
+    agents_bench_test.go:120: agents=32 mode=batch width=32 terms/s=123923 p50=7.74275ms p99=15.787ms alloc/term=90959 reads=16092 {Budget:4194304 Resident:4133934 Protected:2970030 Entries:341 Hits:17081 Loads:16092 Joined:107 Evictions:15751 Bypassed:0 Invalidated:0 Prefetched:68}
+    agents_bench_test.go:120: agents=32 mode=serial width=32 terms/s=124967 p50=7.535041ms p99=14.793125ms alloc/term=90944 reads=16052 {Budget:4194304 Resident:4093276 Protected:3024669 Entries:336 Hits:17108 Loads:16052 Joined:120 Evictions:15716 Bypassed:0 Invalidated:0 Prefetched:0}
+--- PASS: TestAgentPoolScale (46.65s)

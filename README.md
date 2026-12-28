@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Semantic buffer pool and adaptive reads (Chinese)](docs/proposals/022-semantic-buffer-pool.md) · Share verified pages within a Workplace and probe a batch at one generation. [Concurrent measurements](docs/reports/2026-12-28-semantic-buffer.md)
+
 [Persistent reachability and lazy statistics (Chinese)](docs/proposals/021-persistent-reachability.md) · Recover reference counts from checked WAL-backed pages and query one term without opening the entire survey. [Cold-start measurements](docs/reports/2026-12-28-lazy-recovery.md)
 
 [Incremental semantic storage (Chinese)](docs/proposals/020-incremental-semantic-storage.md) · Revise one histogram path and transfer live references across catalog generations. [Ten-million-term measurements](docs/reports/2026-12-28-incremental-storage.md)
