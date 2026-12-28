@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Super Profile demo](examples/superprofile/) · Find the one change that needs another check. Run `./scripts/super-profile.sh` with local Git history and simulated CI.
+
 [Single-reader latency and concurrent writes (Chinese)](docs/reports/2026-12-28-mixed-execution.md) · Six paired trials with 10 million terms, including query latency during compaction.
 
 [Shared investigations (Chinese)](docs/proposals/023-shared-investigation.md) · Reuse verified evidence within a pinned authority set while evaluating each question independently. [A2A and batch measurements](docs/reports/2026-12-28-shared-investigation.md) · [Adaptive execution measurements](docs/reports/2026-12-28-adaptive-execution.md)

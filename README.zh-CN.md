@@ -2,6 +2,8 @@
 
 [English](README.md) · [中文文档](docs/zh-CN/README.md)
 
+[超级画像演示](examples/superprofile/) · 哪条变更需要补验？运行 `./scripts/super-profile.sh`，使用本地 Git 历史和模拟检查结果。
+
 [A2A 快速体验](docs/zh-CN/a2a.md) · 通过独立的只读适配器查询因子实验，支持 Agent Card 与同步结构化消息。
 
 [通用内核设计 KFP 003](docs/proposals/003-evidence-and-profiles.md) · 事件、关系、画像与证据如何在版本化 LSM 上协作。
