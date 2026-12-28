@@ -35,29 +35,10 @@ func TestAgentPoolScale(t *testing.T) {
 			db.Close()
 		}
 	}()
-	endpoint := Endpoint{Family: Family{Source: "signals", Template: "*"}, Path: "value"}
-	c := column{counts: make(map[string]int, n)}
-	for i := range n {
-		c.counts[strconv.Itoa(i)] = 1 + i%7
-		c.field.Usable += 1 + i%7
-	}
-	c.field.Kinds = map[string]int{"string": c.field.Usable}
-	col, err := c.persist(t.Context(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fid, err := putSurvey(db, savedFamily{Family: endpoint.Family, Rows: c.field.Usable, Columns: map[string]savedColumn{endpoint.Path: col}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := putSurvey(db, surveyRoot{Snapshot: "cut", Revision: KV().Revision, Domain: "signals", MinDistinct: 2, Families: []string{fid}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	id, endpoint := buildAgentSurvey(t, db, n)
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	c = column{}
 	db = nil
 	runtime.GC()
 	db, err = kf.Open(opts)
@@ -138,4 +119,28 @@ func serialAgent(a evidence.Reader, id string, e Endpoint) probeFunc {
 		}
 		return values, nil
 	}
+}
+
+func buildAgentSurvey(t *testing.T, db *kf.Engine, n int) (string, Endpoint) {
+	t.Helper()
+	endpoint := Endpoint{Family: Family{Source: "signals", Template: "*"}, Path: "value"}
+	c := column{counts: make(map[string]int, n)}
+	for i := range n {
+		c.counts[strconv.Itoa(i)] = 1 + i%7
+		c.field.Usable += 1 + i%7
+	}
+	c.field.Kinds = map[string]int{"string": c.field.Usable}
+	col, err := c.persist(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid, err := putSurvey(db, savedFamily{Family: endpoint.Family, Rows: c.field.Usable, Columns: map[string]savedColumn{endpoint.Path: col}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := putSurvey(db, surveyRoot{Snapshot: "cut", Revision: KV().Revision, Domain: "signals", MinDistinct: 2, Families: []string{fid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, endpoint
 }
