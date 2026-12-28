@@ -9,6 +9,7 @@ import (
 	"time"
 
 	kf "github.com/ChronoBrew/KairosFlux"
+	"github.com/ChronoBrew/KairosFlux/dependency"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 	"github.com/ChronoBrew/KairosFlux/storage"
@@ -39,10 +40,6 @@ func TestUnknownFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, err := s.SubscribeAll(64)
-	if err != nil {
-		t.Fatal(err)
-	}
 	write := func(name, key string, seq uint64) {
 		t.Helper()
 		raw, err := w.Source(name)
@@ -57,28 +54,38 @@ func TestUnknownFamilies(t *testing.T) {
 		write("samples", fmt.Sprintf("signal/%d", j), 0)
 		write("control", fmt.Sprintf("signal/%d", j), 0)
 	}
-	var old *evidence.Snapshot
+	entityRule := func(template string) dependency.Rule {
+		return dependency.Rule{ID: template, Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+			_, ok, err := semantic.ReadEntity(v, semantic.Family{Source: "samples", Template: template})
+			return dependency.Fields{"seen": []byte(fmt.Sprint(ok))}, err
+		}}
+	}
+	plan := workplace.Plan{Scope: evidence.Scope{Name: "analysis", Until: 10}, Domain: "samples", MinDistinct: 2, Limit: 64, Rules: []dependency.Rule{
+		entityRule("signal/*"), entityRule("trace:*"),
+		{ID: "version", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+			pin, _ := v.Pin("samples", "signal/0")
+			return dependency.Fields{"revision": []byte(fmt.Sprint(pin.Seq))}, nil
+		}},
+		{ID: "downstream", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+			b, _ := v.Get("trace:*", "seen")
+			return dependency.Fields{"ready": b}, nil
+		}},
+	}}
 	calls := 0
-	err = semantic.Observe(ctx, []semantic.Subscription{sub}, func(ctx context.Context, rows []evidence.Source) error {
+	err = layout.Follow(ctx, w, plan, func(ctx context.Context, u workplace.Update) error {
 		calls++
-		cut := rows[0]
-		if cut.Complete || len(cut.Refs) != 24*calls {
-			t.Fatal("leaked rows", len(cut.Refs))
+		cut := u.Snapshot.Sources()["samples"]
+		if cut.Complete() || len(cut.Keys()) != 24*calls {
+			t.Fatal("leaked rows", len(cut.Keys()))
 		}
-		snap, err := w.Capture(ctx, evidence.Scope{Name: "analysis", Until: 10}, cut)
-		if err != nil {
-			return err
+		if len(u.Catalog.Entities) != calls {
+			t.Fatal(u.Catalog.Entities)
 		}
-		catalog, err := model.Discover(ctx, snap, "samples", 2)
-		if err != nil {
-			return err
+		if got, _ := u.Graph.Get("downstream", "ready"); string(got) != fmt.Sprint(calls == 2) {
+			t.Fatal(string(got))
 		}
-		if len(catalog.Entities) != calls {
-			t.Fatal(catalog.Entities)
-		}
-		t.Logf("round=%d live=%d inferred=%d", calls, len(cut.Refs), len(catalog.Entities))
+		t.Logf("round=%d live=%d inferred=%d changes=%d refreshed=%d reused=%d", calls, len(cut.Keys()), len(u.Catalog.Entities), len(u.Delta.Changes), len(u.Dependencies.Steps), u.Dependencies.Reused)
 		if calls == 1 {
-			old = snap
 			write("control", "signal/0", 1)
 			write("samples", "signal/0", 1)
 			for j := range 24 {
@@ -86,9 +93,11 @@ func TestUnknownFamilies(t *testing.T) {
 			}
 			return nil
 		}
-		delta, err := old.Diff(snap)
-		if err != nil || len(delta.Changes) != 25 {
-			t.Fatal(err, len(delta.Changes))
+		if len(u.Delta.Changes) != 25 || u.Dependencies.Reused != 1 || len(u.Dependencies.Steps) != 3 {
+			t.Fatal(u.Dependencies)
+		}
+		if got, _ := u.Graph.Get("version", "revision"); string(got) != "2" {
+			t.Fatal(string(got))
 		}
 		cancel()
 		return nil

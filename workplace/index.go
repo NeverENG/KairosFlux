@@ -15,7 +15,10 @@ import (
 
 // Index describes a shared engine projection. Only source names are
 // declared. Workplaces, key families, fields and concrete keys can arrive later.
-type Index struct{ layout semantic.Partitions }
+type Index struct {
+	layout semantic.Partitions
+	model  semantic.Model
+}
 
 const sourceRoot = "kf:workplace-source:v1:"
 const sourceOffset = len(sourceRoot) + 32 + 1
@@ -52,7 +55,7 @@ func NewIndex(model semantic.Model, sources ...string) (Index, error) {
 		}
 		return byDigest[prefix[sourceOffset:sourceWidth-1]]
 	})
-	return Index{layout}, err
+	return Index{layout, model}, err
 }
 
 func (i Index) Projection() storage.Projection { return i.layout.Projection() }
