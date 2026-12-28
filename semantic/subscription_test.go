@@ -76,3 +76,41 @@ func TestObserveMembership(t *testing.T) {
 		t.Fatal(visits, err)
 	}
 }
+
+// Writes completed while the downstream callback was busy must be sampled
+// together. Never emit a synthetic intermediate view with one stale side.
+func TestPendingSourceBatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	a, ai := liveSource(t, "orders")
+	b, bi := liveSource(t, "accounts")
+	filter := semantic.Filter{Template: "row:*"}
+	left, err := ai.Subscribe(a, filter, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := bi.Subscribe(b, filter, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err = semantic.Observe(ctx, []semantic.Subscription{left, right}, func(ctx context.Context, s []evidence.Source) error {
+		calls++
+		if len(s) != 2 || len(s[0].Refs) != calls-1 || len(s[1].Refs) != calls-1 {
+			t.Fatalf("partial publication %d %+v", calls, s)
+		}
+		if calls == 2 {
+			cancel()
+			return nil
+		}
+		for _, db := range []*kf.Engine{a, b} {
+			if _, err := db.PutVersioned("row:42", []byte("{}"), 1, "test", 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatal(calls, err)
+	}
+}

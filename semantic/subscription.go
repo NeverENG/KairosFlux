@@ -70,13 +70,10 @@ func Observe(ctx context.Context, subscriptions []Subscription, accept func(cont
 	}
 	views := make([]evidence.Source, len(inputs))
 	stamps := make([]WatchStamp, len(inputs))
-	initialized := false
-	return evolution.ObservePublications(ctx, inputs, func(ctx context.Context, dirty int) error {
+	return evolution.ObservePublications(ctx, inputs, func(ctx context.Context, dirty []int) error {
 		changed := false
-		for i, s := range subscriptions {
-			if initialized && i != dirty {
-				continue
-			}
+		for _, i := range dirty {
+			s := subscriptions[i]
 			cut, stamp, _, err := s.watch.ReadSince(ctx, s.query, s.limit, stamps[i])
 			if err != nil {
 				return err
@@ -85,7 +82,7 @@ func Observe(ctx context.Context, subscriptions []Subscription, accept func(cont
 				continue
 			}
 			stamps[i] = stamp
-			if initialized && slices.Equal(views[i].Refs, cut.Refs) {
+			if views[i].Name != "" && slices.Equal(views[i].Refs, cut.Refs) {
 				continue
 			}
 			data, err := json.Marshal(cut.Cut)
@@ -96,7 +93,6 @@ func Observe(ctx context.Context, subscriptions []Subscription, accept func(cont
 			views[i] = cut
 			changed = true
 		}
-		initialized = true
 		if !changed {
 			return nil
 		}

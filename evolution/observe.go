@@ -99,17 +99,32 @@ type Key struct {
 // Observe subscribes before the initial read. Changes during a callback
 // schedule another pass. At most one pending pass per key, no polling.
 func Observe(ctx context.Context, keys []Key, visit func(context.Context, int) error) error {
+	if visit == nil {
+		return evidence.ErrInvalid
+	}
 	for _, key := range keys {
 		if key.Store == nil || key.Name == "" {
 			return evidence.ErrInvalid
 		}
 	}
-	return observe(ctx, len(keys), func(i int, s *Signal) func() { return keys[i].Store.WatchVersion(keys[i].Name, s) }, visit)
+	register := func(i int, s *Signal) func() { return keys[i].Store.WatchVersion(keys[i].Name, s) }
+	return observe(ctx, len(keys), register, func(ctx context.Context, indices []int) error {
+		for _, i := range indices {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := visit(ctx, i); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // ObservePublications observes independent databases without enumerating
-// logical keys. The callback receives a source index, including on startup.
-func ObservePublications(ctx context.Context, sources []PublicationSource, visit func(context.Context, int) error) error {
+// logical keys. The callback borrows the indices already pending at dispatch.
+// Its first batch includes all sources. Later arrivals queue for the next pass.
+func ObservePublications(ctx context.Context, sources []PublicationSource, visit func(context.Context, []int) error) error {
 	for _, src := range sources {
 		if src == nil {
 			return evidence.ErrInvalid
@@ -118,7 +133,7 @@ func ObservePublications(ctx context.Context, sources []PublicationSource, visit
 	return observe(ctx, len(sources), func(i int, s *Signal) func() { return sources[i].WatchPublications(s) }, visit)
 }
 
-func observe(ctx context.Context, n int, register func(int, *Signal) func(), visit func(context.Context, int) error) error {
+func observe(ctx context.Context, n int, register func(int, *Signal) func(), visit func(context.Context, []int) error) error {
 	if n == 0 || visit == nil {
 		return evidence.ErrInvalid
 	}
@@ -128,16 +143,26 @@ func observe(ctx context.Context, n int, register func(int, *Signal) func(), vis
 		defer register(i, s)()
 		s.Notify()
 	}
+	indices := make([]int, 0, n)
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case s := <-ready:
+			// Sample once, before releasing the first slot. Even a hot
+			// source cannot extend this batch or occur twice in it.
+			pending := len(ready)
+			indices = append(indices[:0], s.index)
 			s.queued.Store(false)
+			for range pending {
+				next := <-ready
+				indices = append(indices, next.index)
+				next.queued.Store(false)
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := visit(ctx, s.index); err != nil {
+			if err := visit(ctx, indices); err != nil {
 				return err
 			}
 		}
