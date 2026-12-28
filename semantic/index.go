@@ -17,13 +17,15 @@ import (
 type Index struct {
 	model            Model
 	source, revision string
+	layout           *Partitions
+	partition        string
 }
 
 func (m Model) Index(source string) (Index, error) {
 	if m.Decode == nil || !valid(m.Revision) || !valid(source) {
 		return Index{}, belief.ErrInvalid
 	}
-	return Index{m, source, term("kf:semantic-index:1", source, m.Revision)}, nil
+	return Index{model: m, source: source, revision: term("kf:semantic-index:1", source, m.Revision)}, nil
 }
 
 // Length framing keeps arbitrary paths, tokens and model names distinct.
@@ -60,19 +62,36 @@ func extendedTerm(prefix []byte, parts []string) string {
 }
 
 func (i Index) Projection() storage.Projection {
+	width := 0
+	if i.layout != nil {
+		width = i.layout.width
+	}
 	return storage.Projection{
-		Revision: i.revision,
-		Target:   temporal.CurrentTarget,
+		PartitionBytes: width,
+		Revision:       i.revision,
+		Target:         temporal.CurrentTarget,
 		Terms: func(k, v []byte, emit func(string)) error {
 			logical, seq, ok := temporal.ParseVersionStorageKey(string(k))
 			if !ok || seq == 0 {
 				return nil
 			}
+			source := i.source
+			if width > 0 {
+				if len(logical) <= width {
+					return nil
+				}
+				source = i.layout.resolve(logical[:width])
+				if source == "" {
+					return nil
+				}
+				logical = logical[width:]
+				emit(term("row"))
+			}
 			record, ok := temporal.DecodeCheckedVersion(v)
 			if !ok {
 				return evidence.ErrEvidence
 			}
-			f, attrs, err := i.model.decode(i.source, logical, record.Payload)
+			f, attrs, err := i.model.decode(source, logical, record.Payload)
 			if err != nil {
 				return err
 			}
@@ -160,7 +179,7 @@ func (i Index) Select(ctx context.Context, db IndexedReader, position string, f 
 	if db == nil || !valid(position) || i.revision == "" {
 		return evidence.Source{}, storage.ProbeStats{}, belief.ErrInvalid
 	}
-	terms, err := f.terms()
+	terms, err := i.terms(f)
 	if err != nil {
 		return evidence.Source{}, storage.ProbeStats{}, err
 	}
@@ -190,7 +209,7 @@ func (i Index) Watch(db TrackingReader, f Filter) (*Watch, error) {
 	if db == nil || i.revision == "" {
 		return nil, belief.ErrInvalid
 	}
-	terms, err := f.terms()
+	terms, err := i.terms(f)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +270,12 @@ func (i Index) bind(ctx context.Context, db evidence.Reader, position string, ro
 		v, decoded := temporal.DecodeCheckedVersion(row.Value)
 		if !ok || !decoded || seq == 0 {
 			return evidence.Source{}, stats, evidence.ErrEvidence
+		}
+		if i.partition != "" {
+			key, ok = strings.CutPrefix(key, i.partition)
+			if !ok || key == "" {
+				return evidence.Source{}, stats, evidence.ErrEvidence
+			}
 		}
 		pin := evidence.Pin(key, seq, v.Payload)
 		pin.Source = i.source

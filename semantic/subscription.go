@@ -27,19 +27,26 @@ type Subscription struct {
 }
 
 func (i Index) Subscribe(db LiveReader, f Filter, maxRows int) (Subscription, error) {
-	if maxRows < 1 {
-		return Subscription{}, ErrRowLimit
-	}
-	w, err := i.Watch(db, f)
+	terms, err := i.terms(f)
 	if err != nil {
 		return Subscription{}, err
 	}
-	terms, _ := f.terms()
+	return i.subscribe(db, terms, maxRows, f.Template != "" && len(f.Equal) == 0 && len(f.Contains) == 0)
+}
+
+func (i Index) subscribe(db LiveReader, terms []string, maxRows int, family bool) (Subscription, error) {
+	if maxRows < 1 {
+		return Subscription{}, ErrRowLimit
+	}
+	if db == nil || i.revision == "" {
+		return Subscription{}, evidence.ErrInvalid
+	}
+	w := &Watch{i, db, db.TrackTerms(i.revision, terms...)}
 	contract := term(append([]string{i.revision}, terms...)...)
 	return Subscription{
 		watch: w, db: db, limit: maxRows,
 		query:      temporal.HashPayload([]byte(contract)),
-		familyOnly: f.Template != "" && len(f.Equal) == 0 && len(f.Contains) == 0,
+		familyOnly: family,
 	}, nil
 }
 

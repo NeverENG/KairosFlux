@@ -153,7 +153,7 @@ func (w *Workplace) Source(name string) (Store, error) {
 	if !valid(name) {
 		return nil, ErrInvalid
 	}
-	prefix := "kf:workplace-source:v1:" + w.info.ID + ":" + temporal.HashPayload([]byte(name)) + ":"
+	prefix := sourcePrefix(w.info.ID, name)
 	return &namespace{db: w.archive.db, prefix: prefix}, nil
 }
 

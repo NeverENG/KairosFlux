@@ -31,7 +31,22 @@ func runDiscovery(t *testing.T, history, growth bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	files := replayCase{Dir: t.TempDir()}
-	db := files.store(t, "journal", true)
+	var db *kf.Engine
+	var layout workplace.Index
+	if growth {
+		var err error
+		layout, err = workplace.NewIndex(semantic.KV(), "orders", "billing", "registry", member.Source, account.Source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err = kf.NewEmbedded(kf.Options{DataDir: t.TempDir(), Projection: layout.Projection()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+	} else {
+		db = files.store(t, "journal", true)
+	}
 	base := datasetIn(t, db, "", "")
 	var journal attribution.Journal = db
 	var active, other *workplace.Workplace
@@ -62,14 +77,52 @@ func runDiscovery(t *testing.T, history, growth bool) {
 	}
 	payer := ownership
 	payer.Role = "payer"
-	billing, bi := liveSource(t, "billing")
-	registry, ri := liveSource(t, "registry")
-	orders, oi := liveSource(t, "orders")
-	datasetIn(t, billing, "billing", "")
-	datasetIn(t, registry, "registry", "")
-	sub := func(db *kf.Engine, i semantic.Index, f semantic.Filter) semantic.Subscription {
+	// Only the seed fixtures are imported. All live sources in the growth
+	// scenario share one engine, including the feed and the inbox.
+	type input struct {
+		workplace.Store
+		subscribe func(semantic.Filter, int) (semantic.Subscription, error)
+	}
+	open := func(name string, seed *evidence.Snapshot) input {
 		t.Helper()
-		s, err := i.Subscribe(db, f, 100)
+		if growth {
+			local, err := layout.Bind(active, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seed != nil {
+				view := seed.Sources()[name]
+				for _, key := range view.Keys() {
+					ref, _ := view.Lookup(key)
+					data, err := seed.Resolve(ref)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, ok, err := local.PutVersionedIf(key, 0, data, 1, name, 1); err != nil || !ok {
+						t.Fatal(key, err)
+					}
+				}
+			}
+			return input{local, local.Subscribe}
+		}
+		raw, idx := liveSource(t, name)
+		if name != "orders" {
+			datasetIn(t, raw, name, "")
+		}
+		return input{raw, func(f semantic.Filter, n int) (semantic.Subscription, error) { return idx.Subscribe(raw, f, n) }}
+	}
+	bridgeInput := func(name string) input {
+		if !growth {
+			return open(name, nil)
+		}
+		return open(name, datasetIn(t, files.store(t, name, true), name, ""))
+	}
+	billing := bridgeInput("billing")
+	registry := bridgeInput("registry")
+	orders := open("orders", nil)
+	sub := func(db input, f semantic.Filter) semantic.Subscription {
+		t.Helper()
+		s, err := db.subscribe(f, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,10 +132,10 @@ func runDiscovery(t *testing.T, history, growth bool) {
 		return semantic.Authority{Family: s, Role: payer, PerBinding: true, MinDistinct: 5, Policy: belief.Policy{MinDiscovery: 5, MinValidation: 3}, Budget: 4}
 	}
 	discovery := semantic.Discovery{
-		Events: []semantic.Subscription{sub(orders, oi, semantic.Filter{Template: "txn/*", Equal: map[string]string{"value/state": "paid"}})},
+		Events: []semantic.Subscription{sub(orders, semantic.Filter{Template: "txn/*", Equal: map[string]string{"value/state": "paid"}})},
 		Authorities: []semantic.Authority{
-			authority(sub(registry, ri, semantic.Filter{Template: "entry/*"})),
-			authority(sub(billing, bi, semantic.Filter{Template: "bill#*"})),
+			authority(sub(registry, semantic.Filter{Template: "entry/*"})),
+			authority(sub(billing, semantic.Filter{Template: "bill#*"})),
 		},
 	}
 	// The seed knows neither a transaction key nor an identity mapping.
@@ -125,14 +178,11 @@ func runDiscovery(t *testing.T, history, growth bool) {
 	rules := replayRules(&calls)
 	var roster *attribution.Roster
 	var tr *attribution.Tracker
-	var members, ledger *kf.Engine
+	var members, ledger input
 	if growth {
-		var mi, ai semantic.Index
-		members, mi = liveSource(t, member.Source)
-		ledger, ai = liveSource(t, account.Source)
-		datasetIn(t, members, "", "")
-		datasetIn(t, ledger, "", "")
-		discovery.Endpoints = []semantic.Subscription{sub(members, mi, semantic.Filter{Template: member.Template}), sub(ledger, ai, semantic.Filter{Template: account.Template})}
+		members = open(member.Source, base)
+		ledger = open(account.Source, base)
+		discovery.Endpoints = []semantic.Subscription{sub(members, semantic.Filter{Template: member.Template}), sub(ledger, semantic.Filter{Template: account.Template})}
 		roster = &attribution.Roster{Audience: audience, Revision: "pay/1", Eval: func(_ context.Context, alias string, v *dependency.View) (dependency.Fields, error) {
 			fields := dependency.Fields{}
 			for _, k := range []string{"state", "value", "proof"} {
@@ -164,7 +214,7 @@ func runDiscovery(t *testing.T, history, growth bool) {
 		t.Fatal("accepted filtered authority", err)
 	}
 	if history {
-		discovery.History = []semantic.Subscription{sub(orders, oi, semantic.Filter{Template: "txn/*"})}
+		discovery.History = []semantic.Subscription{sub(orders, semantic.Filter{Template: "txn/*"})}
 		discovery.Events = nil
 	}
 	var box changes.Inbox
@@ -202,9 +252,13 @@ func runDiscovery(t *testing.T, history, growth bool) {
 			}
 		}
 	}
-	put := func(db *kf.Engine, key, data string) {
+	put := func(db workplace.Store, key, data string) {
 		t.Helper()
-		if _, err := db.PutVersioned(key, []byte(data), 1, "fixture", 1); err != nil {
+		v, _, err := db.CurrentVersion(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := db.PutVersionedIf(key, v.Seq, []byte(data), 1, "fixture", 1); err != nil || !ok {
 			t.Fatal(err)
 		}
 	}
@@ -251,6 +305,13 @@ func runDiscovery(t *testing.T, history, growth bool) {
 		defer start()()
 		await()
 		check(0, semantic.Corroborated, profile.Unknown)
+		if growth {
+			foreign, err := layout.Bind(other, "orders")
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(foreign, key, `{"state":"paid","account":"unresolvable"}`)
+		}
 		put(orders, "other/719", paid)
 		put(orders, key, paid)
 		if r := await(); r.Rechecked != 1 || r.Dependencies.Reused != 47 || r.Profile.Decoded != 1 || len(r.ChangedRoles) != 0 {
