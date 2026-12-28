@@ -15,12 +15,13 @@ printf 'baseline=%s\ncandidate=%s\nterms=%s\n' "$base" "$candidate" "$KF_SCALE_T
 go version >>"$results/run.txt"
 for side in base candidate; do
   mkdir "$work/$side"
-  git archive "${!side}" | tar -x -C "$work/$side"
+  git archive -o "$work/source.tar" "${!side}"
+  tar -xf "$work/source.tar" -C "$work/$side"
 done
 # Use the same timed writer on both revisions. The radix recovery and
 # reachability checks following the timed section only exist on the new tree.
 awk '/"runtime"|internal\/maintenance/ {next}
-     /if err := db.Close\(\)/ {print "}"; exit}
+     /if err := db.Close\(\)/ {print "_ = last }"; exit}
      {print}' "$work/candidate/semantic/incremental_bench_test.go" >"$work/base/semantic/incremental_bench_test.go"
 cat >"$work/base/semantic/scale_adapter_test.go" <<'GO'
 package semantic
