@@ -228,3 +228,41 @@ func (o Ontology) ChangedRoles(previous Ontology) map[Predicate]bool {
 	}
 	return changed
 }
+
+// Members selects a family from a pinned complete endpoint dictionary.
+// Decode determines membership even when unrelated families share a source.
+func (o Ontology) Members(ctx context.Context, family Family, limit int) ([]evidence.Ref, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.base == nil || !valid(family.Source) || !valid(family.Template) || limit < 1 {
+		return nil, belief.ErrInvalid
+	}
+	view := o.base.Sources()[family.Source]
+	if !view.Complete() {
+		return nil, ErrCutMismatch
+	}
+	var members []evidence.Ref
+	for _, key := range view.Keys() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pin, _ := view.Lookup(key)
+		data, err := o.base.Resolve(pin)
+		if err != nil {
+			return nil, err
+		}
+		f, _, err := o.model.decode(family.Source, key, data)
+		if err != nil {
+			return nil, err
+		}
+		if f != family {
+			continue
+		}
+		if len(members) == limit {
+			return nil, ErrRowLimit
+		}
+		members = append(members, pin)
+	}
+	return members, nil
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,9 +78,13 @@ func TestDiscoverAndReattribute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries := map[string]attribution.Query{}
-	for _, key := range base.Sources()[member.Source].Keys() {
-		queries["payer/"+key[len("m:M"):]] = attribution.Query{Predicate: payer, Key: key, Object: "book"}
+	audience := attribution.Audience{
+		Role: payer, Object: "book", Limit: 100,
+		Alias: func(pin evidence.Ref) string { return "payer/" + strings.TrimPrefix(pin.Key, "m:M") },
+	}
+	queries, err := audience.Queries(ctx, o)
+	if err != nil || len(queries) != 48 {
+		t.Fatal(len(queries), err)
 	}
 	var calls int
 	rules := replayRules(&calls)
@@ -243,4 +248,20 @@ func TestDiscoverAndReattribute(t *testing.T) {
 	put(billing, "bill#799", `{"party":"M1","debit":"X900"}`)
 	await()
 	check(1, semantic.Corroborated, profile.True)
+}
+
+func TestAudienceBounds(t *testing.T) {
+	base, _ := dataset(t, "", "")
+	o, err := semantic.KV().Ontology(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := attribution.Audience{Role: ownership, Object: "book", Limit: 47, Alias: func(evidence.Ref) string { return "same" }}
+	if q, err := a.Queries(t.Context(), o); q != nil || !errors.Is(err, semantic.ErrRowLimit) {
+		t.Fatal(q, err)
+	}
+	a.Limit = 48
+	if q, err := a.Queries(t.Context(), o); q != nil || !errors.Is(err, profile.ErrInvalidInput) {
+		t.Fatal(q, err)
+	}
 }
