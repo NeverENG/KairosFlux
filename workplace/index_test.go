@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -215,5 +216,81 @@ func TestSharedIndexMerge(t *testing.T) {
 	check(0, rows/2)
 	for i := 1; i < spaces; i++ {
 		check(i, rows)
+	}
+}
+
+func TestRelationWithdrawal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	model := semantic.KV()
+	layout, err := workplace.NewIndex(model, "measurements", "devices")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := kf.NewEmbedded(kf.Options{DataDir: t.TempDir(), Projection: layout.Projection()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	w, err := workplace.Create(ctx, db, "telemetry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, key, body string, seq uint64) {
+		t.Helper()
+		s, err := w.Source(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.PutVersionedIf(key, seq, []byte(body), 1, "test", 1); err != nil || !ok {
+			t.Fatal(key, err)
+		}
+	}
+	for i := range 40 {
+		write("measurements", fmt.Sprintf("sample/%d", i), fmt.Sprintf(`{"ref":"node-%d"}`, i%2), 0)
+	}
+	write("devices", "unit:1", `{"id":"node-0"}`, 0)
+	write("devices", "unit:2", `{"id":"node-1"}`, 0)
+	relation := semantic.Relation{
+		From: semantic.Endpoint{Family: semantic.Family{Source: "measurements", Template: "sample/*"}, Path: "value/ref"},
+		To:   semantic.Endpoint{Family: semantic.Family{Source: "devices", Template: "unit:*"}, Path: "value/id"},
+	}
+	plan := workplace.Plan{Scope: evidence.Scope{Name: "local", Until: 2}, Domain: "measurements", References: []string{"devices"}, MinDistinct: 2, Limit: 64, Rules: []dependency.Rule{
+		{ID: "candidate", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+			_, ok, err := semantic.ReadCandidate(v, relation)
+			return dependency.Fields{"exists": []byte(fmt.Sprint(ok))}, err
+		}},
+		{ID: "stable", Revision: "1", Eval: func(_ context.Context, v *dependency.View) (dependency.Fields, error) {
+			_, ok, err := semantic.ReadEntity(v, relation.From.Family)
+			return dependency.Fields{"exists": []byte(fmt.Sprint(ok))}, err
+		}},
+	}}
+	n := 0
+	err = layout.Follow(ctx, w, plan, func(ctx context.Context, u workplace.Update) error {
+		n++
+		oracle, err := model.Discover(ctx, u.Snapshot, plan.Domain, plan.MinDistinct)
+		if err != nil || !reflect.DeepEqual(oracle, u.Catalog) {
+			t.Fatal("incremental catalog differs", err)
+		}
+		got, _ := u.Graph.Get("candidate", "exists")
+		t.Logf("round=%d candidate=%s reevaluated=%d reused=%d", n, got, len(u.Dependencies.Steps), u.Dependencies.Reused)
+		if string(got) != fmt.Sprint(n != 2) {
+			t.Fatal(n, string(got))
+		}
+		if n > 1 && (len(u.Dependencies.Steps) != 1 || u.Dependencies.Steps[0].Rule != "candidate" || u.Dependencies.Reused != 1) {
+			t.Fatal(u.Dependencies)
+		}
+		switch n {
+		case 1:
+			write("devices", "unit:2", `{"id":"node-0","changed":true}`, 1)
+		case 2:
+			write("devices", "unit:2", `{"id":"node-1"}`, 2)
+		case 3:
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || n != 3 {
+		t.Fatal(n, err)
 	}
 }

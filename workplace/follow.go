@@ -47,6 +47,7 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 		subs = append(subs, sub)
 	}
 	rules := slices.Clone(p.Rules)
+	survey := i.model.Survey(p.Domain, p.MinDistinct)
 	var previous *evidence.Snapshot
 	var graph *dependency.Graph
 	return semantic.Observe(ctx, subs, func(ctx context.Context, rows []evidence.Source) error {
@@ -56,14 +57,11 @@ func (i Index) Follow(ctx context.Context, w *Workplace, p Plan, accept func(con
 			u.Snapshot, err = w.Capture(ctx, p.Scope, rows...)
 		} else {
 			u.Snapshot, err = previous.Advance(ctx, w.Archive(), rows...)
-			if err == nil {
-				u.Delta, err = previous.Diff(u.Snapshot)
-			}
 		}
 		if err != nil {
 			return err
 		}
-		u.Catalog, err = i.model.Discover(ctx, u.Snapshot, p.Domain, p.MinDistinct)
+		u.Catalog, u.Delta, err = survey.Advance(ctx, u.Snapshot)
 		if err != nil {
 			return err
 		}

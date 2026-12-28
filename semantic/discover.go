@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/ChronoBrew/KairosFlux/belief"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 )
 
@@ -57,38 +56,11 @@ func (f *familyStats) add(attrs map[string]Scalar) {
 // Discover treats the selected domain as query rows and other sources as
 // reference dictionaries. Held-out query payloads do not reach Decode.
 func (m Model) Discover(ctx context.Context, s *evidence.Snapshot, domain string, minDistinct int) (Catalog, error) {
-	if s == nil || m.Decode == nil || !valid(m.Revision) || minDistinct < 2 {
-		return Catalog{}, belief.ErrInvalid
-	}
-	sources := s.Sources()
-	if _, ok := sources[domain]; !ok {
-		return Catalog{}, belief.ErrInvalid
-	}
-	groups := map[Family]*familyStats{}
-	for _, source := range slices.Sorted(maps.Keys(sources)) {
-		view := sources[source]
-		for _, key := range view.Keys() {
-			if err := ctx.Err(); err != nil {
-				return Catalog{}, err
-			}
-			if source == domain && belief.ValidationKey(key) {
-				continue
-			}
-			pin, _ := view.Lookup(key)
-			data, err := s.Resolve(pin)
-			if err != nil {
-				return Catalog{}, err
-			}
-			family, attrs, err := m.decode(source, key, data)
-			if err != nil {
-				return Catalog{}, err
-			}
-			if groups[family] == nil {
-				groups[family] = &familyStats{columns: map[string]*column{}}
-			}
-			groups[family].add(attrs)
-		}
-	}
+	catalog, _, err := m.Survey(domain, minDistinct).Advance(ctx, s)
+	return catalog, err
+}
+
+func summarize(ctx context.Context, s *evidence.Snapshot, domain string, minDistinct int, groups map[Family]*familyStats) (Catalog, error) {
 	out := Catalog{Snapshot: s.ID(), Domain: domain, MinDistinct: minDistinct}
 	// Invert distinct target values once. No Cartesian product of source rows.
 	type bucket struct {
@@ -103,6 +75,7 @@ func (m Model) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 		for _, path := range slices.Sorted(maps.Keys(g.columns)) {
 			c := g.columns[path]
 			field := c.field
+			field.Kinds = maps.Clone(field.Kinds)
 			field.Distinct = len(c.counts)
 			field.Identifier = field.Distinct >= minDistinct && field.Distinct == g.rows
 			e.Fields = append(e.Fields, field)
