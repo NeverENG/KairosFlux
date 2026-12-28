@@ -9,7 +9,7 @@ import (
 	"github.com/ChronoBrew/KairosFlux/evidence"
 )
 
-// Survey retains only the current snapshot and per-family token counts.
+// Survey retains only the current snapshot and its token statistics.
 // Use one sequential owner per investigation. Returned catalogs are detached.
 type Survey struct {
 	model       Model
@@ -17,6 +17,7 @@ type Survey struct {
 	minDistinct int
 	previous    *evidence.Snapshot
 	groups      map[Family]*familyStats
+	index       tokenIndex
 }
 
 func (m Model) Survey(domain string, minDistinct int) *Survey {
@@ -45,8 +46,13 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 			return Catalog{}, evidence.Delta{}, err
 		}
 	}
-	groups := s.groups
-	s.groups = nil
+	groups, index := s.groups, s.index
+	s.groups, s.index = nil, tokenIndex{}
+	type termEdit struct {
+		endpoint Endpoint
+		token    string
+	}
+	var touched map[termEdit]struct{}
 	update := func(snapshot *evidence.Snapshot, pin evidence.Ref, remove bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -61,6 +67,13 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 		family, attrs, err := s.model.decode(pin.Source, pin.Key, data)
 		if err != nil {
 			return err
+		}
+		if touched != nil {
+			for path, v := range attrs {
+				if v.Token != "" {
+					touched[termEdit{Endpoint{family, path}, v.Token}] = struct{}{}
+				}
+			}
 		}
 		g := groups[family]
 		if remove {
@@ -90,7 +103,12 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 				}
 			}
 		}
+		index = newTokenIndex()
+		if err := index.populate(ctx, groups, s.domain, false); err != nil {
+			return Catalog{}, evidence.Delta{}, err
+		}
 	} else {
+		touched = map[termEdit]struct{}{}
 		for _, change := range delta.Changes {
 			if change.Before.PayloadHash == change.After.PayloadHash {
 				continue
@@ -103,11 +121,24 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 			}
 		}
 	}
-	out, err := summarize(ctx, next, s.domain, s.minDistinct, groups)
+	for change := range touched {
+		if err := ctx.Err(); err != nil {
+			return Catalog{}, evidence.Delta{}, err
+		}
+		e := change.endpoint
+		n := 0
+		if g := groups[e.Family]; g != nil {
+			if c := g.columns[e.Path]; c != nil {
+				n = c.counts[change.token]
+			}
+		}
+		index.replace(s.domain, e, change.token, n)
+	}
+	out, err := summarize(ctx, next, s.domain, s.minDistinct, groups, index.scores)
 	if err != nil {
 		return Catalog{}, evidence.Delta{}, err
 	}
-	s.previous, s.groups = next, groups
+	s.previous, s.groups, s.index = next, groups, index
 	return out, delta, nil
 }
 

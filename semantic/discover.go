@@ -60,14 +60,8 @@ func (m Model) Discover(ctx context.Context, s *evidence.Snapshot, domain string
 	return catalog, err
 }
 
-func summarize(ctx context.Context, s *evidence.Snapshot, domain string, minDistinct int, groups map[Family]*familyStats) (Catalog, error) {
+func summarize(ctx context.Context, s *evidence.Snapshot, domain string, minDistinct int, groups map[Family]*familyStats, scores map[Relation]overlap) (Catalog, error) {
 	out := Catalog{Snapshot: s.ID(), Domain: domain, MinDistinct: minDistinct}
-	// Invert distinct target values once. No Cartesian product of source rows.
-	type bucket struct {
-		endpoint Endpoint
-		count    int
-	}
-	targets := map[string][]bucket{}
 	families := slices.SortedFunc(maps.Keys(groups), compareFamily)
 	for _, family := range families {
 		g := groups[family]
@@ -79,51 +73,22 @@ func summarize(ctx context.Context, s *evidence.Snapshot, domain string, minDist
 			field.Distinct = len(c.counts)
 			field.Identifier = field.Distinct >= minDistinct && field.Distinct == g.rows
 			e.Fields = append(e.Fields, field)
-			if family.Source == domain || field.Distinct < minDistinct {
-				continue
-			}
-			for token, n := range c.counts {
-				targets[token] = append(targets[token], bucket{Endpoint{family, path}, n})
-			}
 		}
 		out.Entities = append(out.Entities, e)
 	}
-	for _, family := range families {
-		if family.Source != domain {
+	for rel, score := range scores {
+		if err := ctx.Err(); err != nil {
+			return Catalog{}, err
+		}
+		if score.Distinct < minDistinct {
 			continue
 		}
-		g := groups[family]
-		for path, c := range g.columns {
-			if len(c.counts) < minDistinct {
-				continue
-			}
-			scores := map[Endpoint]*Candidate{}
-			for token, frequency := range c.counts {
-				if err := ctx.Err(); err != nil {
-					return Catalog{}, err
-				}
-				for _, hit := range targets[token] {
-					score := scores[hit.endpoint]
-					if score == nil {
-						score = &Candidate{Relation: Relation{Endpoint{family, path}, hit.endpoint}, Unknown: g.rows - c.field.Usable}
-						scores[hit.endpoint] = score
-					}
-					if hit.count == 1 {
-						score.Hits += frequency
-						score.Distinct++
-					} else {
-						score.Collisions += frequency
-					}
-				}
-			}
-			for _, score := range scores {
-				if score.Distinct < minDistinct {
-					continue
-				}
-				score.Misses = c.field.Usable - score.Hits - score.Collisions
-				out.Candidates = append(out.Candidates, *score)
-			}
-		}
+		g := groups[rel.From.Family]
+		col := g.columns[rel.From.Path]
+		out.Candidates = append(out.Candidates, Candidate{
+			Relation: rel, Hits: score.Hits, Distinct: score.Distinct, Collisions: score.Collisions,
+			Unknown: g.rows - col.field.Usable, Misses: col.field.Usable - score.Hits - score.Collisions,
+		})
 	}
 	slices.SortFunc(out.Candidates, func(a, b Candidate) int {
 		return cmp.Or(cmp.Compare(b.Distinct, a.Distinct), cmp.Compare(b.Hits, a.Hits), cmp.Compare(a.Collisions, b.Collisions), cmp.Compare(a.Misses, b.Misses), compareEndpoint(a.Relation.From, b.Relation.From), compareEndpoint(a.Relation.To, b.Relation.To))
