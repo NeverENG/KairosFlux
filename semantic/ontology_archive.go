@@ -16,8 +16,9 @@ const ontologyPrefix = "kf:ontology:v1:"
 
 type obligation struct {
 	Capability
-	Verified   bool
-	PerBinding bool `json:",omitempty"`
+	Verified        bool
+	PerBinding      bool   `json:",omitempty"`
+	BindingContract string `json:",omitempty"`
 }
 type vocabulary struct {
 	Base, Revision string
@@ -36,7 +37,7 @@ func (o Ontology) Save(ctx context.Context, a evidence.Archive) (string, error) 
 	v := vocabulary{Base: o.base.ID(), Revision: o.model.Revision}
 	for _, k := range o.ordered() {
 		e := o.entries[k]
-		v.Sources = append(v.Sources, obligation{e.cap, e.path != nil, e.perBinding})
+		v.Sources = append(v.Sources, obligation{e.cap, e.path != nil, e.perBinding, e.contract})
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -81,8 +82,11 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 		if _, ok := o.entries[k]; ok || !o.accepts(e.Capability) {
 			return Ontology{}, ErrCutMismatch
 		}
+		if e.BindingContract != "" && (!e.PerBinding || len(e.BindingContract) != 64) {
+			return Ontology{}, ErrCutMismatch
+		}
 		if !e.Verified {
-			o.entries[k] = observation{cap: e.Capability, perBinding: e.PerBinding}
+			o.entries[k] = observation{cap: e.Capability, perBinding: e.PerBinding, contract: e.BindingContract}
 			continue
 		}
 		study, err := m.Open(ctx, archives[e.Domain], e.StudyID)
@@ -95,6 +99,7 @@ func (m Model) OpenOntology(ctx context.Context, base *evidence.Snapshot, a evid
 		}
 		row := o.entries[k]
 		row.perBinding = e.PerBinding
+		row.contract = e.BindingContract
 		o.entries[k] = row
 	}
 	return o, nil

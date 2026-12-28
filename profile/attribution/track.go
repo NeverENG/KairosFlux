@@ -26,7 +26,8 @@ type Tracker struct {
 	index     *profile.Index
 	ontology  semantic.Ontology
 	queries   map[string]Query
-	routes    map[profile.Group][]string
+	members   map[semantic.Predicate]map[string]objects
+	routes    map[string]objects
 	graph     *dependency.Graph
 	ruleCount int
 }
@@ -125,6 +126,10 @@ func (t *Tracker) Refresh(ctx context.Context, o semantic.Ontology, events *evid
 	return next, r, nil
 }
 
+// Objects are immutable alias lists shared by both directions of the index.
+// Rebinding moves one pointer per member, regardless of its object count.
+type objects map[string][]string
+
 // Every group embeds its predicate and target revision. Only identity changes
 // can move a subscription. An event edit can use the previous routing table
 // directly, even for a group with no live events.
@@ -145,8 +150,8 @@ func (t *Tracker) project(ctx context.Context, prev *Tracker, r *Report) (map[st
 		}
 		values[alias] = f
 		if bind && d.Result != nil {
-			g := d.Result.Group
-			t.routes[g] = append(t.routes[g], alias)
+			q := t.queries[alias]
+			t.routes[d.Result.Group.Subject] = t.members[q.Predicate][q.Key]
 		}
 		if prev != nil {
 			r.checkWithdrawal(prev.graph, alias, f["target"], f["value"])
@@ -154,29 +159,80 @@ func (t *Tracker) project(ctx context.Context, prev *Tracker, r *Report) (map[st
 		return nil
 	}
 
-	if prev == nil || len(r.ChangedRoles) > 0 {
-		t.routes = make(map[profile.Group][]string)
+	if prev == nil {
+		t.members = make(map[semantic.Predicate]map[string]objects)
+		t.routes = make(map[string]objects)
 		for alias, q := range t.queries {
-			if prev == nil || r.ChangedRoles[q.Predicate] {
-				if err := evaluate(alias, true); err != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if t.members[q.Predicate] == nil {
+				t.members[q.Predicate] = map[string]objects{}
+			}
+			byObject := t.members[q.Predicate][q.Key]
+			if byObject == nil {
+				byObject = objects{}
+				t.members[q.Predicate][q.Key] = byObject
+			}
+			byObject[q.Object] = append(byObject[q.Object], alias)
+		}
+		for alias := range t.queries {
+			if err := evaluate(alias, true); err != nil {
+				return nil, err
+			}
+		}
+		return values, nil
+	}
+	t.members, t.routes = prev.members, prev.routes
+	if len(r.ChangedRoles) > 0 {
+		t.routes = maps.Clone(prev.routes)
+		for role := range r.ChangedRoles {
+			members := t.members[role]
+			if len(members) == 0 {
+				continue
+			}
+			keys, err := t.ontology.BindingChanges(ctx, prev.ontology, role)
+			if err != nil {
+				return nil, err
+			}
+			if keys == nil {
+				keys = make(map[string]bool, len(members))
+				for key := range members {
+					keys[key] = true
+				}
+			}
+			// Detach the entire change set before installing any new bindings.
+			// Otherwise a two-way swap could delete a just-installed route.
+			for key := range keys {
+				if err := ctx.Err(); err != nil {
 					return nil, err
+				}
+				if members[key] == nil {
+					continue
+				}
+				old := prev.ontology.Lookup(role, key)
+				if old.State == semantic.Corroborated {
+					g, err := Group(role, old.Evidence[0].Binding.Right, "")
+					if err != nil {
+						return nil, err
+					}
+					delete(t.routes, g.Subject)
+				}
+			}
+			for key := range keys {
+				for _, aliases := range members[key] {
+					for _, alias := range aliases {
+						if err := evaluate(alias, true); err != nil {
+							return nil, err
+						}
+					}
 				}
 			}
 		}
-		if prev == nil {
-			return values, nil
-		}
-		for g, aliases := range prev.routes {
-			if !r.ChangedRoles[t.queries[aliases[0]].Predicate] {
-				t.routes[g] = aliases
-			}
-		}
-	} else {
-		t.routes = prev.routes
 	}
 
 	revisit := func(g profile.Group) error {
-		for _, alias := range t.routes[g] {
+		for _, alias := range t.routes[g.Subject][g.Object] {
 			if values[alias] == nil {
 				if err := evaluate(alias, false); err != nil {
 					return err
@@ -186,9 +242,11 @@ func (t *Tracker) project(ctx context.Context, prev *Tracker, r *Report) (map[st
 		return nil
 	}
 	if r.Profile.CoverageChanged {
-		for g := range t.routes {
-			if err := revisit(g); err != nil {
-				return nil, err
+		for subject, byObject := range t.routes {
+			for object := range byObject {
+				if err := revisit(profile.Group{Subject: subject, Object: object}); err != nil {
+					return nil, err
+				}
 			}
 		}
 	} else {

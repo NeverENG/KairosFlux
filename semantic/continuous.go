@@ -121,7 +121,21 @@ func (o Ontology) reinvestigate(ctx context.Context, a Authority, source evidenc
 		return o, err
 	}
 	source.Position = "family/" + temporal.HashPayload(data)
-	if prev, ok := o.entries[k]; ok && prev.cap.Position == source.Position {
+	var contract string
+	if a.PerBinding {
+		// Stable across unrelated bridge revisions, but not across changes in
+		// endpoint dictionaries, model, selection, policy or verification budget.
+		raw, err := json.Marshal(struct {
+			Base, Query         string
+			MinDistinct, Budget int
+			Policy              belief.Policy
+		}{o.SnapshotID(), a.Family.query, a.MinDistinct, a.Budget, a.Policy})
+		if err != nil {
+			return o, err
+		}
+		contract = temporal.HashPayload(raw)
+	}
+	if prev, ok := o.entries[k]; ok && prev.cap.Position == source.Position && prev.contract == contract {
 		return o, nil
 	}
 
@@ -150,7 +164,7 @@ func (o Ontology) reinvestigate(ctx context.Context, a Authority, source evidenc
 		// Preserve the obligation even when no path survives. Dropping a
 		// dissenting source could silently promote the remaining observations.
 		o.entries = maps.Clone(o.entries)
-		o.entries[k] = observation{cap: c, perBinding: a.PerBinding}
+		o.entries[k] = observation{cap: c, perBinding: a.PerBinding, contract: contract}
 		return o, nil
 	}
 	if err != nil {
@@ -158,6 +172,7 @@ func (o Ontology) reinvestigate(ctx context.Context, a Authority, source evidenc
 	}
 	row := revised.entries[k]
 	row.perBinding = a.PerBinding
+	row.contract = contract
 	revised.entries[k] = row
 	return revised, nil
 }

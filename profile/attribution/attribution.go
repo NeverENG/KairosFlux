@@ -58,7 +58,7 @@ func Lookup(x *profile.Index, ontology semantic.Ontology, p semantic.Predicate, 
 	if x.Scope().Name == "" || x.Scope() != ontology.Scope() {
 		return Decision{}, semantic.ErrCutMismatch
 	}
-	id := ontology.Lookup(p, key)
+	id, witnesses := ontology.LookupBinding(p, key)
 	d := Decision{Identity: id, SnapshotID: x.SnapshotID()}
 	if id.State != semantic.Corroborated {
 		return d, nil
@@ -71,11 +71,16 @@ func Lookup(x *profile.Index, ontology semantic.Ontology, p semantic.Predicate, 
 	if err != nil {
 		return Decision{}, err
 	}
+	attestations := id.Evidence
+	if witnesses != nil {
+		attestations = nil
+	}
 	raw, err := json.Marshal(struct {
 		Predicate  semantic.Predicate
 		Evidence   []semantic.Attestation
 		EventProof string
-	}{p, id.Evidence, string(fields.Values["event"]["proof"])})
+		Witnesses  []semantic.BindingWitness `json:",omitempty"`
+	}{p, attestations, string(fields.Values["event"]["proof"]), witnesses})
 	if err != nil {
 		return Decision{}, err
 	}

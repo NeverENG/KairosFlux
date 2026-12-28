@@ -27,6 +27,7 @@ type observation struct {
 	snapshot   string
 	path       *alignment
 	perBinding bool
+	contract   string
 }
 
 // Term separates witnessed field paths from outstanding evidence requests.
@@ -217,7 +218,7 @@ func (o Ontology) ChangedRoles(previous Ontology) map[Predicate]bool {
 	baseChanged := o.SnapshotID() != previous.SnapshotID()
 	for k, e := range o.entries {
 		old, ok := previous.entries[k]
-		if baseChanged || !ok || e.cap != old.cap || e.perBinding != old.perBinding || e.snapshot != old.snapshot || (e.path == nil) != (old.path == nil) {
+		if baseChanged || !ok || e.cap != old.cap || e.perBinding != old.perBinding || e.contract != old.contract || e.snapshot != old.snapshot || (e.path == nil) != (old.path == nil) {
 			mark(k.Predicate)
 		}
 	}

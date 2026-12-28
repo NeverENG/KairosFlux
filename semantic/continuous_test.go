@@ -187,11 +187,13 @@ func TestDiscoverAndReattribute(t *testing.T) {
 		}
 		original := check(0, semantic.Corroborated, profile.True)
 		put(billing, "bill#800", `{"party":"M0","debit":"X899"}`)
-		if r := await(); len(r.Withdrawn) != 2 {
+		if r := await(); len(r.Withdrawn) != 2 || r.Rechecked != 2 || r.Dependencies.Reused != 46 {
 			t.Fatalf("wrong conflict radius: %v", r.Withdrawn)
 		}
 		check(1, semantic.Conflicting, "")
-		check(2, semantic.Corroborated, profile.Unknown)
+		if c, _, err := box.Lookup(ctx, seq, "payer/2"); err != nil || c != nil {
+			t.Fatal("unrelated proof reissued", c, err)
+		}
 		if c := check(0, semantic.Conflicting, ""); c.Withdrawn != original.Proof {
 			t.Fatal(c)
 		}
