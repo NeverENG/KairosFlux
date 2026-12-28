@@ -552,3 +552,8 @@ func (e *Engine) TrackTerms(revision string, terms ...string) *storage.TermCurso
 func (e *Engine) WatchVersion(key string, signal *evolution.Signal) func() {
 	return e.temporal.WatchVersion(key, signal)
 }
+
+// WatchPublications wakes index subscriptions on committed standalone writes.
+func (e *Engine) WatchPublications(signal *evolution.Signal) func() {
+	return e.temporal.WatchPublications(signal)
+}

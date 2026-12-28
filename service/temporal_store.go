@@ -443,3 +443,8 @@ type ListWritesCursor struct {
 func (s *TemporalStore) WatchVersion(key string, signal *evolution.Signal) func() {
 	return s.publications.WatchVersion(key, signal)
 }
+
+// WatchPublications wakes index subscriptions on committed standalone writes.
+func (e *TemporalStore) WatchPublications(signal *evolution.Signal) func() {
+	return e.publications.WatchPublications(signal)
+}

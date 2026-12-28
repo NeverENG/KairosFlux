@@ -27,14 +27,33 @@ func (s *Signal) Notify() {
 type Hub struct {
 	active atomic.Bool
 	mu     sync.RWMutex
-	byKey  map[string]map[*Signal]struct{}
+	byKey  map[route]map[*Signal]struct{}
+}
+
+type route struct {
+	key string
+	all bool
+}
+
+// PublicationSource wakes continuous queries after any committed version.
+// The notification carries no key or payload. Each query rechecks its own index.
+type PublicationSource interface {
+	WatchPublications(*Signal) func()
+}
+
+func (h *Hub) WatchPublications(s *Signal) func() {
+	return h.watch(route{all: true}, s)
 }
 
 func (h *Hub) WatchVersion(key string, s *Signal) func() {
+	return h.watch(route{key: key}, s)
+}
+
+func (h *Hub) watch(key route, s *Signal) func() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.byKey == nil {
-		h.byKey = make(map[string]map[*Signal]struct{})
+		h.byKey = make(map[route]map[*Signal]struct{})
 	}
 	if h.byKey[key] == nil {
 		h.byKey[key] = make(map[*Signal]struct{})
@@ -58,7 +77,10 @@ func (h *Hub) Published(key string) {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for s := range h.byKey[key] {
+	for s := range h.byKey[route{all: true}] {
+		s.Notify()
+	}
+	for s := range h.byKey[route{key: key}] {
 		s.Notify()
 	}
 }
@@ -77,16 +99,33 @@ type Key struct {
 // Observe subscribes before the initial read. Changes during a callback
 // schedule another pass. At most one pending pass per key, no polling.
 func Observe(ctx context.Context, keys []Key, visit func(context.Context, int) error) error {
-	if len(keys) == 0 || visit == nil {
-		return evidence.ErrInvalid
-	}
-	ready := make(chan *Signal, len(keys))
-	for i, key := range keys {
+	for _, key := range keys {
 		if key.Store == nil || key.Name == "" {
 			return evidence.ErrInvalid
 		}
+	}
+	return observe(ctx, len(keys), func(i int, s *Signal) func() { return keys[i].Store.WatchVersion(keys[i].Name, s) }, visit)
+}
+
+// ObservePublications observes independent databases without enumerating
+// logical keys. The callback receives a source index, including on startup.
+func ObservePublications(ctx context.Context, sources []PublicationSource, visit func(context.Context, int) error) error {
+	for _, src := range sources {
+		if src == nil {
+			return evidence.ErrInvalid
+		}
+	}
+	return observe(ctx, len(sources), func(i int, s *Signal) func() { return sources[i].WatchPublications(s) }, visit)
+}
+
+func observe(ctx context.Context, n int, register func(int, *Signal) func(), visit func(context.Context, int) error) error {
+	if n == 0 || visit == nil {
+		return evidence.ErrInvalid
+	}
+	ready := make(chan *Signal, n)
+	for i := range n {
 		s := &Signal{index: i, ready: ready}
-		defer key.Store.WatchVersion(key.Name, s)()
+		defer register(i, s)()
 		s.Notify()
 	}
 	for {
