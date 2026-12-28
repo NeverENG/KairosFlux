@@ -26,6 +26,8 @@ type Retention struct {
 }
 
 type CompactionReport struct {
+	Restored                                         bool
+	Retries                                          int
 	Incremental                                      bool
 	Edges                                            int
 	Catalogs, BranchSnapshots, Retained, Unavailable int
@@ -67,26 +69,61 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 	if err := ctx.Err(); err != nil {
 		return r, err
 	}
+	for _, id := range p.Snapshots {
+		if !digest(id) {
+			return r, ErrInvalid
+		}
+	}
+	port.Maintenance.Lock()
+	defer port.Maintenance.Unlock()
 	port.Gate.Lock()
 	defer port.Gate.Unlock()
 	memo, _ := port.Memo.(*reachability)
+	if !p.DryRun {
+		port.Memo = nil
+	}
+	// Freeze the old memo, then let publishers proceed during inventory,
+	// recovery and graph serialization. Check the epoch before any tombstone.
+	// One collision retries against a stable cut to guarantee progress.
+	for attempt := 0; ; attempt++ {
+		r = CompactionReport{Retries: attempt}
+		epoch := port.Epoch.Load()
+		if attempt == 0 {
+			port.Gate.Unlock()
+		}
+		t, batch, err := w.planCompaction(ctx, port, p, memo, &r)
+		if attempt == 0 {
+			port.Gate.Lock()
+			if port.Epoch.Load() != epoch {
+				memo = nil
+				continue
+			}
+		}
+		if err != nil {
+			return r, err
+		}
+		return t.finish(port, p, batch)
+	}
+}
+
+func (w *Workplace) planCompaction(ctx context.Context, port *maintenance.Port, p Retention, memo *reachability, r *CompactionReport) (*traversal, *maintenance.Batch, error) {
+	if memo == nil && !p.DryRun && r.Retries == 0 {
+		var err error
+		memo, err = w.recoverReachability(ctx, port, p)
+		if err != nil {
+			return nil, nil, err
+		}
+		r.Restored = memo != nil
+	}
 	r.Incremental = !p.DryRun && memo.matches(p)
 	if !r.Incremental {
 		memo = newReachability(p)
 		for _, id := range p.Snapshots {
-			if !digest(id) {
-				return r, ErrInvalid
-			}
 			memo.pins[id] = true
 		}
 	}
-	// Any interrupted pass discards its partial counts. A preview always
-	// reconstructs an independent oracle and never changes the live memo.
-	if !p.DryRun {
-		port.Memo = nil
-	}
-	roots := map[string]bool{}
-	t := traversal{ctx, w, &namespace{db: w.archive, prefix: managedPrefix}, memo, roots, &r}
+	t := &traversal{ctx, w, &namespace{db: w.archive, prefix: managedPrefix}, memo, map[string]bool{}, r}
+	changed := !r.Incremental || len(memo.added) > 0 || len(memo.advanced) > 0
 	var err error
 	if r.Incremental {
 		err = t.advance()
@@ -94,8 +131,35 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 		err = t.rebuild(port)
 	}
 	if err != nil {
-		return r, err
+		return nil, nil, err
 	}
+	if !changed || p.DryRun {
+		return t, nil, nil
+	}
+	batch, err := memo.graph.Prepare(ctx, memo.image)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A policy change or retry can replace an existing image whose bank
+	// is not represented in the newly rebuilt memo.
+	if !r.Incremental {
+		prior, err := readCheckpoint(port)
+		if err != nil {
+			return nil, nil, err
+		}
+		if prior != nil {
+			batch.Image.Alternate = !prior.Image.Alternate
+		}
+	}
+	if err := batch.Write(ctx, port); err != nil {
+		return nil, nil, err
+	}
+	return t, &batch, nil
+}
+
+func (t *traversal) finish(port *maintenance.Port, p Retention, batch *maintenance.Batch) (CompactionReport, error) {
+	r, memo, roots, ctx := *t.report, t.reachability, t.roots, t.ctx
+	t.report = &r
 	r.Catalogs, r.BranchSnapshots, r.Retained, r.Unavailable = len(memo.heads), memo.branches, memo.retained, memo.unavailable
 	dead := memo.graph.Candidates()
 	r.Blocks = memo.graph.Len()
@@ -106,6 +170,16 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 	}
 	if p.DryRun {
 		return r, ctx.Err()
+	}
+	if batch == nil {
+		port.Memo = memo
+		return r, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
+	}
+	if err := invalidate(port); err != nil {
+		return r, err
 	}
 	// Retire descriptors before children. After an interruption, a missing
 	// historical root is distinguishable from a broken retained closure.
@@ -126,6 +200,9 @@ func (w *Workplace) CompactSemantic(ctx context.Context, p Retention) (Compactio
 		if err := t.retire(port, group); err != nil {
 			return r, err
 		}
+	}
+	if err := memo.publishCheckpoint(port, *batch); err != nil {
+		return r, err
 	}
 	memo.graph.Commit()
 	port.Memo = memo

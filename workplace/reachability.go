@@ -14,6 +14,7 @@ import (
 // The engine owns one memo per workplace. It contains addresses and counts,
 // never readers, model callbacks, payloads or a second source of truth.
 type reachability struct {
+	image                           maintenance.Image
 	graph                           *maintenance.Reachability
 	heads                           map[string]uint64
 	pins                            map[string]bool
@@ -44,12 +45,19 @@ func (m *reachability) matches(p Retention) bool {
 }
 
 type objectStore struct {
+	mu     sync.Mutex
+	staged map[string]int
 	*namespace
 	port *maintenance.Port
 }
 
 func (o *objectStore) PutVersionedIf(k string, n uint64, data []byte, ts int64, source string, schema uint32) (uint64, bool, error) {
 	seq, ok, err := o.namespace.PutVersionedIf(k, n, data, ts, source, schema)
+	if ok && o.staged != nil {
+		o.mu.Lock()
+		o.staged[k] = len(data)
+		o.mu.Unlock()
+	}
 	if ok || err != nil {
 		o.port.Record(managedPrefix+k, seq, len(data), err)
 	}

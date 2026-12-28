@@ -55,7 +55,7 @@ func (i Index) journal(w *Workplace, p Plan) (*journal, error) {
 	}
 	port := maintenance.Open(w.archive.db, w.archive.prefix)
 	return &journal{
-		managed:  &objectStore{&namespace{db: w.archive, prefix: managedPrefix}, port},
+		managed:  &objectStore{namespace: &namespace{db: w.archive, prefix: managedPrefix}, port: port},
 		store:    w.Archive(),
 		port:     port,
 		key:      headPrefix + temporal.HashPayload([]byte(p.CatalogName)),
@@ -223,6 +223,9 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 	if j.port != nil {
 		j.port.Gate.RLock()
 		defer j.port.Gate.RUnlock()
+		if err := j.managed.start(); err != nil {
+			return err
+		}
 	}
 	objects := j.objects(j.port != nil)
 	survey, err := s.Save(ctx, objects)
@@ -246,6 +249,11 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if j.port != nil {
+		if err := j.managed.seal(j.key); err != nil {
+			return err
+		}
 	}
 	seq, ok, err := j.store.PutVersionedIf(j.key, j.generation, data, time.Now().UnixNano(), "catalog", 1)
 	if j.port != nil && (ok || err != nil) {
@@ -279,4 +287,26 @@ func (j *journal) objects(managed bool) Store {
 		return j.store
 	}
 	return j.managed
+}
+
+// ReadTermCount reads a single column statistic at the published generation.
+// It does not open a snapshot or rebuild a posting index.
+func (i Index) ReadTermCount(ctx context.Context, w *Workplace, p Plan, e semantic.Endpoint, token string) (count int, generation uint64, err error) {
+	j, err := i.journal(w, p)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer j.protect()()
+	h, err := j.head(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, found, err := i.model.TermCount(ctx, j.objects(h.Managed), h.Survey, h.Snapshot, e, token)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !found {
+		return 0, j.generation, ErrNotFound
+	}
+	return n, j.generation, nil
 }

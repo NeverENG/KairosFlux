@@ -61,6 +61,9 @@ func TestCatalogWAL(t *testing.T) {
 			if u.Generation != 1 {
 				t.Fatal(u.Generation)
 			}
+			if _, err := w.CompactSemantic(ctx, workplace.Retention{}); err != nil {
+				t.Fatal(err)
+			}
 			write(1, "second")
 			return nil
 		})
@@ -104,6 +107,11 @@ func TestCatalogWAL(t *testing.T) {
 		if !ok || pin.Seq != seq || u.Graph.SnapshotID() != u.Snapshot.ID() || u.Catalog.Snapshot != u.Snapshot.ID() {
 			t.Fatal("mixed roots", pin)
 		}
+	}
+	verify(1)
+	recovered, err := w.CompactSemantic(ctx, workplace.Retention{})
+	if err != nil || !recovered.Restored || recovered.Retired == 0 {
+		t.Fatal("pre-CAS WAL tail", recovered, err)
 	}
 	verify(1)
 	stop := errors.New("accepted")
