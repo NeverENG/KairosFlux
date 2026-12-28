@@ -28,11 +28,13 @@ type Hub struct {
 	active atomic.Bool
 	mu     sync.RWMutex
 	byKey  map[route]map[*Signal]struct{}
+	widths map[int]int
 }
 
 type route struct {
-	key string
-	all bool
+	key    string
+	all    bool
+	prefix bool
 }
 
 // PublicationSource wakes continuous queries after any committed version.
@@ -49,6 +51,12 @@ func (h *Hub) WatchVersion(key string, s *Signal) func() {
 	return h.watch(route{key: key}, s)
 }
 
+// WatchPrefix wakes only for logical keys in this partition. Dispatch
+// costs one lookup per distinct registered width, independent of tenant count.
+func (h *Hub) WatchPrefix(prefix string, s *Signal) func() {
+	return h.watch(route{key: prefix, prefix: true}, s)
+}
+
 func (h *Hub) watch(key route, s *Signal) func() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -57,6 +65,12 @@ func (h *Hub) watch(key route, s *Signal) func() {
 	}
 	if h.byKey[key] == nil {
 		h.byKey[key] = make(map[*Signal]struct{})
+		if key.prefix {
+			if h.widths == nil {
+				h.widths = map[int]int{}
+			}
+			h.widths[len(key.key)]++
+		}
 	}
 	h.byKey[key][s] = struct{}{}
 	h.active.Store(true)
@@ -64,7 +78,14 @@ func (h *Hub) watch(key route, s *Signal) func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		delete(h.byKey[key], s)
-		if len(h.byKey[key]) == 0 {
+		if set := h.byKey[key]; set != nil && len(set) == 0 {
+			if key.prefix {
+				n := len(key.key)
+				h.widths[n]--
+				if h.widths[n] == 0 {
+					delete(h.widths, n)
+				}
+			}
 			delete(h.byKey, key)
 		}
 		h.active.Store(len(h.byKey) > 0)
@@ -77,6 +98,13 @@ func (h *Hub) Published(key string) {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	for width := range h.widths {
+		if width <= len(key) {
+			for s := range h.byKey[route{key: key[:width], prefix: true}] {
+				s.Notify()
+			}
+		}
+	}
 	for s := range h.byKey[route{all: true}] {
 		s.Notify()
 	}

@@ -553,6 +553,11 @@ func (e *Engine) WatchVersion(key string, signal *evolution.Signal) func() {
 	return e.temporal.WatchVersion(key, signal)
 }
 
+// WatchPrefix observes committed standalone versions in a logical key range.
+func (e *Engine) WatchPrefix(prefix string, signal *evolution.Signal) func() {
+	return e.temporal.WatchPrefix(prefix, signal)
+}
+
 // WatchPublications wakes index subscriptions on committed standalone writes.
 func (e *Engine) WatchPublications(signal *evolution.Signal) func() {
 	return e.temporal.WatchPublications(signal)

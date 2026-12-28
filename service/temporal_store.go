@@ -444,6 +444,11 @@ func (s *TemporalStore) WatchVersion(key string, signal *evolution.Signal) func(
 	return s.publications.WatchVersion(key, signal)
 }
 
+// WatchPrefix observes committed standalone versions in a logical key range.
+func (e *TemporalStore) WatchPrefix(prefix string, signal *evolution.Signal) func() {
+	return e.publications.WatchPrefix(prefix, signal)
+}
+
 // WatchPublications wakes index subscriptions on committed standalone writes.
 func (e *TemporalStore) WatchPublications(signal *evolution.Signal) func() {
 	return e.publications.WatchPublications(signal)
