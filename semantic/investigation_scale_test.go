@@ -16,8 +16,12 @@ import (
 // Each cohort asks 1024 questions against the same immutable column.
 // In the overlap case only the first half of each question is common.
 func runInvestigations(t *testing.T, db *kf.Engine, id string, e Endpoint, n int) {
-	const requests, width = 1024, 32
-	for _, agents := range []int{1, 8, 32} {
+	const width = 32
+	requests, workers := 1024, []int{1, 8, 32}
+	if os.Getenv("KF_SINGLE_TAIL") == "1" {
+		requests, workers = 4096, []int{1}
+	}
+	for _, agents := range workers {
 		for _, shared := range []int{32, 16, 0} {
 			round, _ := strconv.Atoi(os.Getenv("KF_EXECUTION_ROUND"))
 			rng := rand.New(rand.NewPCG(123, 456+uint64(round)))
@@ -51,7 +55,7 @@ func runInvestigations(t *testing.T, db *kf.Engine, id string, e Endpoint, n int
 			elapsed := runCohort(t, probe, agents, terms, want, lat, &before)
 			runtime.ReadMemStats(&after)
 			slices.Sort(lat)
-			t.Logf("agents=%d shared=%d requests/s=%.0f p50=%s p99=%s alloc/request=%d %s", agents, shared, requests/elapsed.Seconds(), lat[requests/2], lat[requests*99/100], (after.TotalAlloc-before.TotalAlloc)/requests, stats())
+			t.Logf("agents=%d shared=%d requests/s=%.0f p50=%s p99=%s alloc/request=%d %s", agents, shared, float64(requests)/elapsed.Seconds(), lat[requests/2], lat[requests*99/100], (after.TotalAlloc-before.TotalAlloc)/uint64(requests), stats())
 		}
 	}
 }
