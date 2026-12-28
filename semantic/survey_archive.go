@@ -1,0 +1,174 @@
+package semantic
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+
+	"github.com/ChronoBrew/KairosFlux/belief"
+	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/internal/immutable"
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
+)
+
+const surveyPrefix = "kf:survey:v1:"
+
+type surveyRoot struct {
+	Snapshot, Revision, Domain string
+	MinDistinct                int
+	Families                   []string
+	Scores                     []savedScore
+}
+
+type savedScore struct {
+	Relation Relation
+	Score    overlap
+}
+
+type savedFamily struct {
+	Family  Family
+	Rows    int
+	Columns map[string]savedColumn
+}
+
+type savedColumn struct {
+	Kinds, Tokens map[string]int
+}
+
+// Save seals the statistics of the last successful Advance. Each family
+// is independently content-addressed. The snapshot lives in its own archive.
+func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
+	if s == nil || s.previous == nil || s.groups == nil || a == nil {
+		return "", belief.ErrInvalid
+	}
+	root := surveyRoot{Snapshot: s.previous.ID(), Revision: s.model.Revision, Domain: s.domain, MinDistinct: s.minDistinct}
+	for _, f := range slices.SortedFunc(maps.Keys(s.groups), compareFamily) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		g := s.groups[f]
+		block := savedFamily{f, g.rows, make(map[string]savedColumn, len(g.columns))}
+		for path, c := range g.columns {
+			block.Columns[path] = savedColumn{c.field.Kinds, c.counts}
+		}
+		id, err := putSurvey(a, block)
+		if err != nil {
+			return "", err
+		}
+		root.Families = append(root.Families, id)
+	}
+	for rel, score := range s.index.scores {
+		root.Scores = append(root.Scores, savedScore{rel, score})
+	}
+	slices.SortFunc(root.Scores, func(a, b savedScore) int {
+		return cmp.Or(compareEndpoint(a.Relation.From, b.Relation.From), compareEndpoint(a.Relation.To, b.Relation.To))
+	})
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return putSurvey(a, root)
+}
+
+func putSurvey(a evidence.Archive, value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	id := temporal.HashPayload(raw)
+	if err := immutable.Put(a, surveyPrefix+id, id, raw, "semantic-survey"); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func readSurvey(a evidence.Reader, id string, value any) error {
+	if len(id) != 64 {
+		return evidence.ErrEvidence
+	}
+	data, err := immutable.ReadView(a, surveyPrefix+id, 1, id)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(data, value) != nil {
+		return evidence.ErrEvidence
+	}
+	return nil
+}
+
+// RestoreSurvey rebuilds only the derived posting lists. No model callbacks,
+// pair joins or access to mutable source databases are needed.
+func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, snap *evidence.Snapshot) (*Survey, Catalog, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, Catalog{}, err
+	}
+	if a == nil || snap == nil || m.Decode == nil {
+		return nil, Catalog{}, belief.ErrInvalid
+	}
+	var root surveyRoot
+	if err := readSurvey(a, id, &root); err != nil {
+		return nil, Catalog{}, err
+	}
+	sources := snap.Sources()
+	if _, ok := sources[root.Domain]; !ok || root.Revision != m.Revision || root.Snapshot != snap.ID() || root.MinDistinct < 2 {
+		return nil, Catalog{}, ErrCutMismatch
+	}
+	s := m.Survey(root.Domain, root.MinDistinct)
+	s.previous = snap
+	s.groups = map[Family]*familyStats{}
+	s.index = newTokenIndex()
+	for _, block := range root.Families {
+		if err := ctx.Err(); err != nil {
+			return nil, Catalog{}, err
+		}
+		var f savedFamily
+		if err := readSurvey(a, block, &f); err != nil {
+			return nil, Catalog{}, err
+		}
+		if _, ok := sources[f.Family.Source]; !ok || !valid(f.Family.Template) || f.Rows < 1 || s.groups[f.Family] != nil {
+			return nil, Catalog{}, evidence.ErrEvidence
+		}
+		g := &familyStats{rows: f.Rows, columns: map[string]*column{}}
+		for path, col := range f.Columns {
+			present := total(col.Kinds, f.Rows)
+			usable := total(col.Tokens, present)
+			if !valid(path) || present < 1 || usable < 0 {
+				return nil, Catalog{}, evidence.ErrEvidence
+			}
+			g.columns[path] = &column{field: Field{Path: path, Kinds: col.Kinds, Present: present, Usable: usable}, counts: col.Tokens}
+		}
+		s.groups[f.Family] = g
+	}
+	for _, entry := range root.Scores {
+		r, v := entry.Relation, entry.Score
+		from, to := s.groups[r.From.Family], s.groups[r.To.Family]
+		if from == nil || to == nil || r.From.Family.Source != root.Domain || r.To.Family.Source == root.Domain || s.index.scores[r] != (overlap{}) {
+			return nil, Catalog{}, evidence.ErrEvidence
+		}
+		left, right := from.columns[r.From.Path], to.columns[r.To.Path]
+		if left == nil || right == nil || v == (overlap{}) || v.Distinct < 0 || v.Hits < v.Distinct || v.Collisions < 0 || v.Hits > left.field.Usable-v.Collisions || v.Distinct > len(right.counts) {
+			return nil, Catalog{}, evidence.ErrEvidence
+		}
+		s.index.scores[r] = v
+	}
+	if err := s.index.populate(ctx, s.groups, s.domain, true); err != nil {
+		return nil, Catalog{}, err
+	}
+	out, err := summarize(ctx, snap, s.domain, s.minDistinct, s.groups, s.index.scores)
+	if err != nil {
+		return nil, Catalog{}, err
+	}
+	return s, out, nil
+}
+
+func total(counts map[string]int, limit int) int {
+	n := 0
+	for k, v := range counts {
+		if !valid(k) || v < 1 || v > limit-n {
+			return -1
+		}
+		n += v
+	}
+	return n
+}

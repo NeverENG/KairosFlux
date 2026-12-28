@@ -68,14 +68,32 @@ func TestSurveyDeltas(t *testing.T) {
 		return next
 	}
 	first := check(base, -1)
-	first.Entities[0].Fields[0].Kinds["mutated"] = 100
+	id, err := survey.Save(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	survey, restored, err := model.RestoreSurvey(ctx, db, id, base)
+	if err != nil || calls != 0 || !reflect.DeepEqual(restored, first) {
+		t.Fatal(err, calls)
+	}
+	if again, err := survey.Save(ctx, db); err != nil || again != id {
+		t.Fatal("noncanonical checkpoint", err)
+	}
+	restored.Entities[0].Fields[0].Kinds["mutated"] = 100
 	same := update(base, 2, "{}")
+	if _, _, err := model.RestoreSurvey(ctx, db, id, same); !errors.Is(err, semantic.ErrCutMismatch) {
+		t.Fatal(err)
+	}
 	check(same, 0)
 	changed := update(same, 3, `{"status":"healthy"}`)
 	check(changed, 2)
 	bad := update(changed, 4, "broken")
 	if _, _, err := survey.Advance(ctx, bad); !errors.Is(err, failure) {
 		t.Fatal(err)
+	}
+	if _, err := survey.Save(ctx, db); err == nil {
+		t.Fatal("saved interrupted update")
 	}
 	recovered := update(bad, 5, `{"status":17}`)
 	check(recovered, -1)
