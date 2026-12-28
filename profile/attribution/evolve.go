@@ -7,16 +7,19 @@ import (
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/profile"
+	"github.com/ChronoBrew/KairosFlux/semantic"
 )
 
 // Plan binds trusted local code and event streams to one saved initial tracker.
 // Seed is only used when the journal has no publications. Use a new feed name
 // when changing subscription contracts. Committed is optional instrumentation.
 type Plan struct {
-	Seed      string
-	Bindings  Bindings
-	Rules     []dependency.Rule
-	Inputs    []evolution.Input
+	Seed     string
+	Bindings Bindings
+	Rules    []dependency.Rule
+	Inputs   []evolution.Input
+	// Discovery selects current membership instead of replaying explicit Inputs.
+	Discovery *semantic.Discovery
 	Committed func(sequence uint64, report Report)
 }
 
@@ -24,6 +27,9 @@ type Plan struct {
 // CAS publishes the checkpoint and its source cursors together. A failed
 // publication leaves the last accepted snapshot authoritative on restart.
 func (f Feed) Evolve(ctx context.Context, p Plan) error {
+	if p.Discovery != nil && len(p.Inputs) != 0 {
+		return profile.ErrInvalidInput
+	}
 	seq, id, err := f.Head(ctx)
 	if err != nil {
 		return err
@@ -43,13 +49,13 @@ func (f Feed) Evolve(ctx context.Context, p Plan) error {
 	if err != nil {
 		return err
 	}
-	return evolution.Follow(ctx, current.index.Snapshot(), archive, p.Inputs, func(ctx context.Context, events *evidence.Snapshot) error {
-		if seq != 0 && current.index.SnapshotID() == events.ID() {
-			return nil
-		}
-		next, report, err := current.Refresh(ctx, current.Ontology(), events)
+	publish := func(ctx context.Context, ontology semantic.Ontology, events *evidence.Snapshot) error {
+		next, report, err := current.Refresh(ctx, ontology, events)
 		if err != nil {
 			return err
+		}
+		if seq != 0 && next == current {
+			return nil
 		}
 		ok, err := f.Publish(ctx, seq, next)
 		if err != nil {
@@ -64,6 +70,13 @@ func (f Feed) Evolve(ctx context.Context, p Plan) error {
 			p.Committed(seq, report)
 		}
 		return nil
+	}
+	snapshot := current.index.Snapshot()
+	if p.Discovery != nil {
+		return p.Discovery.Follow(ctx, current.Ontology(), snapshot, archive, p.Bindings.Studies, publish)
+	}
+	return evolution.Follow(ctx, snapshot, archive, p.Inputs, func(ctx context.Context, events *evidence.Snapshot) error {
+		return publish(ctx, current.Ontology(), events)
 	})
 }
 
