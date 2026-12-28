@@ -1,8 +1,12 @@
 package workplace
 
 import (
+	"strings"
+
+	"github.com/ChronoBrew/KairosFlux/branch"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/evolution"
+	"github.com/ChronoBrew/KairosFlux/internal/maintenance"
 )
 
 // Translate only the storage address. Content hashes, evidence references,
@@ -42,6 +46,12 @@ func (n *namespace) CurrentVersion(key string) (evidence.Version, bool, error) {
 func (n *namespace) PutVersionedIf(key string, expected uint64, data []byte, at int64, source string, schema uint32) (uint64, bool, error) {
 	if key == "" {
 		return 0, false, ErrInvalid
+	}
+	if strings.HasPrefix(key, branch.BasisPrefix) {
+		if port := maintenance.Open(n.db, n.prefix); port != nil {
+			port.Gate.RLock()
+			defer port.Gate.RUnlock()
+		}
 	}
 	return n.db.PutVersionedIf(n.prefix+key, expected, data, at, source, schema)
 }

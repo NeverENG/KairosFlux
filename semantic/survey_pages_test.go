@@ -3,10 +3,11 @@ package semantic
 import (
 	"context"
 	"fmt"
-	"github.com/ChronoBrew/KairosFlux/evidence"
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/ChronoBrew/KairosFlux/evidence"
 )
 
 type pageArchive map[string]evidence.Version

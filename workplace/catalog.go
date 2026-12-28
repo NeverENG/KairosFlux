@@ -10,21 +10,29 @@ import (
 	"github.com/ChronoBrew/KairosFlux/dependency"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/internal/immutable"
+	"github.com/ChronoBrew/KairosFlux/internal/maintenance"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/semantic"
 )
 
 var (
+	ErrCatalogRetired  = errors.New("workplace: catalog generation retired")
 	ErrCatalogConflict = errors.New("workplace: catalog already advanced")
 	ErrCatalogContract = errors.New("workplace: incompatible catalog plan")
 )
 
-// A single versioned pointer commits the immutable roots. Only
-// successful conditional publication transfers ownership to the next writer.
-type catalogHead struct{ Contract, Snapshot, Survey, Graph, View string }
+const headPrefix = "kf:catalog:v1:"
+const managedPrefix = "kf:managed:v1:"
+
+// A single conditional pointer commits all immutable roots.
+type catalogHead struct {
+	Contract, Snapshot, Survey, Graph, View string
+	Managed                                 bool `json:",omitempty"`
+}
 
 type journal struct {
 	store         Store
+	port          *maintenance.Port
 	key, contract string
 	generation    uint64
 }
@@ -44,7 +52,12 @@ func (i Index) journal(w *Workplace, p Plan) (*journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &journal{store: w.Archive(), key: "kf:catalog:v1:" + temporal.HashPayload([]byte(p.CatalogName)), contract: temporal.HashPayload(raw)}, nil
+	return &journal{
+		store:    w.Archive(),
+		port:     maintenance.Open(w.archive.db, w.archive.prefix),
+		key:      headPrefix + temporal.HashPayload([]byte(p.CatalogName)),
+		contract: temporal.HashPayload(raw),
+	}, nil
 }
 
 // OpenCatalog reads the most recent published cut, even if live inputs
@@ -67,11 +80,12 @@ func (i Index) ReadCatalog(ctx context.Context, w *Workplace, p Plan) (semantic.
 	if err != nil {
 		return semantic.Catalog{}, 0, err
 	}
+	defer j.protect()()
 	h, err := j.head(ctx)
 	if err != nil {
 		return semantic.Catalog{}, 0, err
 	}
-	raw, err := immutable.ReadView(j.store, viewPrefix+h.View, 1, h.View)
+	raw, err := immutable.ReadView(j.objects(h.Managed), viewPrefix+h.View, 1, h.View)
 	if err != nil {
 		return semantic.Catalog{}, 0, err
 	}
@@ -105,12 +119,19 @@ func (j *journal) head(ctx context.Context) (catalogHead, error) {
 	if !ok {
 		return catalogHead{}, ErrNotFound
 	}
+	return j.decodeHead(v)
+}
+
+func (j *journal) decodeHead(v evidence.Version) (catalogHead, error) {
 	var h catalogHead
 	if v.LogicalKey != j.key || v.Seq == 0 || v.PersistedHash != v.PayloadHash() || json.Unmarshal(v.Payload, &h) != nil {
 		return catalogHead{}, ErrCorrupt
 	}
 	if len(h.View) != 64 || len(h.Snapshot) != 64 {
 		return catalogHead{}, ErrCorrupt
+	}
+	if h.Managed && j.port == nil {
+		return catalogHead{}, ErrMaintenance
 	}
 	if h.Contract != j.contract {
 		return catalogHead{}, ErrCatalogContract
@@ -120,15 +141,63 @@ func (j *journal) head(ctx context.Context) (catalogHead, error) {
 }
 
 func (j *journal) restore(ctx context.Context, m semantic.Model, rules []dependency.Rule) (*semantic.Survey, Update, error) {
+	defer j.protect()()
 	h, err := j.head(ctx)
 	if err != nil {
 		return nil, Update{}, err
 	}
+	return j.resume(ctx, m, rules, h)
+}
+
+// OpenCatalogGeneration reopens retained history, never an unpublished WAL tail.
+func (i Index) OpenCatalogGeneration(ctx context.Context, w *Workplace, p Plan, generation uint64) (Update, error) {
+	if generation == 0 {
+		return Update{}, ErrInvalid
+	}
+	j, err := i.journal(w, p)
+	if err != nil {
+		return Update{}, err
+	}
+	defer j.protect()()
+	h, err := j.head(ctx)
+	if err != nil {
+		return Update{}, err
+	}
+	if generation > j.generation {
+		return Update{}, ErrNotFound
+	}
+	if generation < j.generation {
+		v, ok, err := j.store.GetVersion(j.key, generation)
+		if err != nil {
+			return Update{}, err
+		}
+		if !ok || v.Seq != generation {
+			return Update{}, ErrCorrupt
+		}
+		h, err = j.decodeHead(v)
+		if err != nil {
+			return Update{}, err
+		}
+		if h.Managed {
+			_, found, err := j.objects(true).GetVersion(semantic.SurveyBlockKey(h.Survey), 1)
+			if err != nil {
+				return Update{}, err
+			}
+			if !found {
+				return Update{}, ErrCatalogRetired
+			}
+		}
+	}
+	_, u, err := j.resume(ctx, i.model, p.Rules, h)
+	return u, err
+}
+
+func (j *journal) resume(ctx context.Context, m semantic.Model, rules []dependency.Rule, h catalogHead) (*semantic.Survey, Update, error) {
 	snap, err := evidence.Open(ctx, j.store, h.Snapshot)
 	if err != nil {
 		return nil, Update{}, err
 	}
-	survey, catalog, err := m.RestoreSurvey(ctx, j.store, h.Survey, snap)
+	survey, catalog, err := m.RestoreSurvey(ctx, j.objects(h.Managed), h.Survey, snap)
 	if err != nil {
 		return nil, Update{}, err
 	}
@@ -148,7 +217,9 @@ func (j *journal) restore(ctx context.Context, m semantic.Model, rules []depende
 }
 
 func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) error {
-	survey, err := s.Save(ctx, j.store)
+	defer j.protect()()
+	objects := j.objects(j.port != nil)
+	survey, err := s.Save(ctx, objects)
 	if err != nil {
 		return err
 	}
@@ -160,10 +231,10 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 	if err != nil {
 		return err
 	}
-	if err := immutable.Put(j.store, viewPrefix+id, id, view, "catalog-view"); err != nil {
+	if err := immutable.Put(objects, viewPrefix+id, id, view, "catalog-view"); err != nil {
 		return err
 	}
-	data, err := json.Marshal(catalogHead{j.contract, u.Snapshot.ID(), survey, graph, id})
+	data, err := json.Marshal(catalogHead{j.contract, u.Snapshot.ID(), survey, graph, id, j.port != nil})
 	if err != nil {
 		return err
 	}
@@ -182,4 +253,21 @@ func (j *journal) publish(ctx context.Context, s *semantic.Survey, u *Update) er
 	}
 	j.generation, u.Generation = seq, seq
 	return nil
+}
+
+// Hold only around immutable traversal or staging through head CAS. Concurrent
+// publishers still race normally and application callbacks never hold a lease.
+func (j *journal) protect() func() {
+	if j.port == nil {
+		return func() {}
+	}
+	j.port.Gate.RLock()
+	return j.port.Gate.RUnlock
+}
+
+func (j *journal) objects(managed bool) Store {
+	if !managed {
+		return j.store
+	}
+	return &namespace{db: j.store, prefix: managedPrefix}
 }

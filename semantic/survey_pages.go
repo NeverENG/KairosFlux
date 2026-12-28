@@ -140,3 +140,6 @@ func SurveyBlocks(ctx context.Context, a evidence.Reader, id, snapshot string) (
 	}
 	return keys, nil
 }
+
+// SurveyBlockKey resolves an immutable survey address within its owning archive.
+func SurveyBlockKey(id string) string { return surveyPrefix + id }

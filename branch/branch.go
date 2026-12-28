@@ -258,3 +258,19 @@ func (b *Branch) move(ctx context.Context) (*Branch, error) {
 	next.seq = seq
 	return &next, nil
 }
+
+// BasisPrefix identifies immutable branch inputs, including detached history.
+const BasisPrefix = prefix + "basis:"
+
+// BasisSnapshot reads the retention root from a verified immutable block.
+// Projection contents can be large and are irrelevant to this traversal.
+func BasisSnapshot(payload []byte) (string, error) {
+	var b struct{ Snapshot string }
+	if json.Unmarshal(payload, &b) != nil || len(b.Snapshot) != 64 {
+		return "", evidence.ErrEvidence
+	}
+	if _, err := hex.DecodeString(b.Snapshot); err != nil {
+		return "", evidence.ErrEvidence
+	}
+	return b.Snapshot, nil
+}
