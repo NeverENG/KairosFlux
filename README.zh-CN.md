@@ -57,6 +57,7 @@ QuantBrew（Rust）───┘                                      │
 | 能力 | 当前范围 |
 | --- | --- |
 | 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
+| [绑定索引与动态画像订阅](docs/proposals/015-cognitive-index.md) | 新会员自动入订、未知订单逐版追赶、身份改绑局部复核与百万订阅实测 |
 | [语义订阅与身份重新调查](docs/proposals/014-semantic-subscriptions.md) | 按语义条件发现新键与退出项，身份来源修订后重新验证归属并通知 Agent |
 | [持续认知与画像撤回](docs/proposals/013-continuous-evolution.md) | 单机版本写入驱动证据追赶、画像增量修订与 A2A 主动通知，支持离线补收 |
 | 数据入口 | Kair v1 基础 KV/SCAN、v2 版本化读写和审计 |
