@@ -234,3 +234,18 @@ func (p *Pool) Stats() Stats {
 	st.Prefetched = p.prefetched.Load()
 	return st
 }
+
+// Lookup borrows a resident value without starting or waiting for I/O.
+func (h Handle) Lookup(kind, id string) (any, bool) {
+	if h.Pool == nil {
+		return nil, false
+	}
+	s := h.Pool.partition(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	el := s.entries[key{h.Scope, id, kind}]
+	if el == nil {
+		return nil, false
+	}
+	return s.touch(el), true
+}

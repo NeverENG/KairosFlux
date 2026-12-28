@@ -93,23 +93,31 @@ func (o Ontology) Learn(ctx context.Context, p Predicate, s Study) (Ontology, er
 }
 
 func (o Ontology) observe(ctx context.Context, c Capability, s Study) (Ontology, error) {
-	if !o.accepts(c) || !c.Accepts(s) || !sameEndpoints(o.base, s.snapshot, c.Left, c.Right) {
-		return o, ErrCutMismatch
-	}
-	id, _, err := s.checkpoint()
-	if err != nil {
-		return o, err
-	}
-	if id != c.StudyID {
-		return o, ErrCutMismatch
-	}
-	path, err := s.alignment(ctx, c.Left, c.Right)
+	e, err := o.verify(ctx, c, s)
 	if err != nil {
 		return o, err
 	}
 	o.entries = maps.Clone(o.entries)
-	o.entries[slot{c.Predicate(), c.Domain}] = observation{cap: c, snapshot: s.snapshot.ID(), path: &path}
+	o.entries[slot{c.Predicate(), c.Domain}] = e
 	return o, nil
+}
+
+func (o Ontology) verify(ctx context.Context, c Capability, s Study) (observation, error) {
+	if !o.accepts(c) || !c.Accepts(s) || !sameEndpoints(o.base, s.snapshot, c.Left, c.Right) {
+		return observation{}, ErrCutMismatch
+	}
+	id, _, err := s.checkpoint()
+	if err != nil {
+		return observation{}, err
+	}
+	if id != c.StudyID {
+		return observation{}, ErrCutMismatch
+	}
+	path, err := s.alignment(ctx, c.Left, c.Right)
+	if err != nil {
+		return observation{}, err
+	}
+	return observation{cap: c, snapshot: s.snapshot.ID(), path: &path}, nil
 }
 
 // Lookup checks both directions, including sources without a forward hit.
