@@ -57,6 +57,7 @@ QuantBrew（Rust）───┘                                      │
 | 能力 | 当前范围 |
 | --- | --- |
 | 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
+| [持续认知与画像撤回](docs/proposals/013-continuous-evolution.md) | 单机版本写入驱动证据追赶、画像增量修订与 A2A 主动通知，支持离线补收 |
 | 数据入口 | Kair v1 基础 KV/SCAN、v2 版本化读写和审计 |
 | 契约 | 服务端启动加载 `contracts/*.schema.json` 并校验已注册类型；Go 嵌入式 `Engine` 不自动加载这些文件 |
 | AI 数据平面 | Go 嵌入式 `BuildContext`（数据集、测过因子、策略状态、风控红线、任务进度、待裁决提议、历史裁决）、`SubmitProposal` 与引擎侧 `AdjudicateProposal`；不是完整的网络侧 Agent 工具集 |
