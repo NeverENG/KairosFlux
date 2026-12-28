@@ -393,17 +393,15 @@ func (ss *SSTable) searchBlock(filepath string, key []byte, bi *blockIndex) ([]b
 		return nil, false, io.ErrUnexpectedEOF
 	}
 
+	if ss.blocks != nil && end-start >= 32<<10 && end-start <= 1<<32-1 {
+		return ss.searchLargeBlock(filepath, key, start, end)
+	}
 	// 命中缓存的块由多个读者共享，故下方扫描只读、且命中时对 value 另行拷贝。
 	buf, cached := ss.blocks.get(filepath, start)
 	if !cached {
-		f, err := ss.openRef(filepath)
+		var err error
+		buf, err = ss.readExtent(filepath, start, end)
 		if err != nil {
-			return nil, false, err
-		}
-		defer ss.closeRef(filepath)
-		buf = make([]byte, end-start)
-		// ReadAt 不使用文件内偏移，故共享句柄可被并发读者安全复用。
-		if _, err := f.ReadAt(buf, start); err != nil {
 			return nil, false, err
 		}
 		ss.blocks.put(filepath, start, buf)
@@ -414,24 +412,11 @@ func (ss *SSTable) searchBlock(filepath string, key []byte, bi *blockIndex) ([]b
 
 func searchData(buf, key []byte) ([]byte, bool, error) {
 	for len(buf) > 0 {
-		if len(buf) < 4 {
-			return nil, false, io.ErrUnexpectedEOF
+		k, v, rest, err := splitRecord(buf)
+		if err != nil {
+			return nil, false, err
 		}
-		n := binary.BigEndian.Uint32(buf)
-		buf = buf[4:]
-		if uint64(n)+4 > uint64(len(buf)) {
-			return nil, false, io.ErrUnexpectedEOF
-		}
-		k := buf[:n]
-		size := binary.BigEndian.Uint32(buf[n:])
-		buf = buf[int(n)+4:]
-		var v []byte
-		if size != tombstoneValLen {
-			if uint64(size) > uint64(len(buf)) {
-				return nil, false, io.ErrUnexpectedEOF
-			}
-			v, buf = buf[:size], buf[size:]
-		}
+		buf = rest
 		cmp := bytes.Compare(k, key)
 		if cmp == 0 {
 			// 脱离块缓存，保留空值与墓碑的区别。
@@ -442,4 +427,26 @@ func searchData(buf, key []byte) ([]byte, bool, error) {
 		}
 	}
 	return nil, false, nil
+}
+
+func splitRecord(buf []byte) ([]byte, []byte, []byte, error) {
+	if len(buf) < 4 {
+		return nil, nil, nil, io.ErrUnexpectedEOF
+	}
+	n := binary.BigEndian.Uint32(buf)
+	buf = buf[4:]
+	if uint64(n)+4 > uint64(len(buf)) {
+		return nil, nil, nil, io.ErrUnexpectedEOF
+	}
+	k := buf[:n]
+	size := binary.BigEndian.Uint32(buf[n:])
+	buf = buf[int(n)+4:]
+	var v []byte
+	if size != tombstoneValLen {
+		if uint64(size) > uint64(len(buf)) {
+			return nil, nil, nil, io.ErrUnexpectedEOF
+		}
+		v, buf = buf[:size], buf[size:]
+	}
+	return k, v, buf, nil
 }

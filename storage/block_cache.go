@@ -23,6 +23,7 @@ type blockCache struct {
 // blockCacheKey 唯一标识一个数据块：文件路径 + 块起始偏移。
 // SSTable 文件名含纳秒创建时间戳，故路径不会被复用，键不会跨文件混淆。
 type blockCacheKey struct {
+	kind   blockKind
 	path   string
 	offset int64
 }
@@ -122,6 +123,10 @@ func (c *blockCache) get(path string, offset int64) ([]byte, bool) {
 		return nil, false
 	}
 	key := blockCacheKey{path: path, offset: offset}
+	return c.lookup(key)
+}
+
+func (c *blockCache) lookup(key blockCacheKey) ([]byte, bool) {
 	return c.getShard(c.shard(key), key)
 }
 
@@ -131,6 +136,10 @@ func (c *blockCache) put(path string, offset int64, data []byte) {
 		return
 	}
 	key := blockCacheKey{path: path, offset: offset}
+	c.store(key, data)
+}
+
+func (c *blockCache) store(key blockCacheKey, data []byte) {
 	c.putShard(c.shard(key), key, data)
 }
 
