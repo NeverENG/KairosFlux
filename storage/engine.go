@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/internal/credit"
 	"github.com/ChronoBrew/KairosFlux/internal/metrics"
 )
@@ -28,6 +29,7 @@ import (
 // 读顺序 active → dirty → SSTable；写入受字节级信用背压约束，超预算即阻塞等待 flush
 // 归还信用。后台两个协程分别负责 flush 与 compaction。
 type Engine struct {
+	merges          evolution.Hub
 	termPrefetch    atomic.Bool
 	termChanges     *[termWindow]termChange
 	partitionEpochs *[4096]uint64
@@ -634,8 +636,12 @@ func (m *Engine) CompactSSTable(startLevel int) {
 func (m *Engine) compact(startLevel int, background bool) bool {
 	progressed := false
 	m.fileMu.Lock()
-	defer m.fileMu.Unlock()
-
+	defer func() {
+		m.fileMu.Unlock()
+		if progressed {
+			m.merges.Published("")
+		}
+	}()
 	maxLevel := 10
 
 	for level := startLevel; level < maxLevel; level++ {
@@ -669,3 +675,6 @@ func (m *Engine) compact(startLevel int, background bool) bool {
 	}
 	return progressed
 }
+
+// Compactions emits coalescible hints after installing merged runs and releasing fileMu.
+func (m *Engine) Compactions() evolution.PublicationSource { return &m.merges }
