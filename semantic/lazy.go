@@ -203,13 +203,7 @@ func (m Model) TermCounts(ctx context.Context, a evidence.Reader, id, snapshot s
 	if err != nil || col == nil {
 		return nil, false, err
 	}
-	values := make([]int, len(tokens))
-	err = q.pages.Execute(ctx, len(tokens), func(i int) (bool, error) {
-		local := probe{reader: a, pages: q.pages}
-		n, err := local.lookup(ctx, col, tokens[i])
-		values[i] = n
-		return local.missed, err
-	})
+	values, err := q.counts(ctx, col, tokens)
 	if err != nil {
 		return nil, false, err
 	}
@@ -230,7 +224,7 @@ func (m Model) lookupColumn(ctx context.Context, q *probe, id, snapshot string, 
 	lo, hi := 0, len(root.Families)
 	for lo < hi {
 		i := lo + (hi-lo)/2
-		f, err := fetch(ctx, q, familyPage, root.Families[i], descriptor[savedFamily])
+		f, err := fetch(ctx, q, familyPage, root.Families[i], decodeFamily)
 		if err != nil {
 			return nil, err
 		}
@@ -246,6 +240,9 @@ func (m Model) lookupColumn(ctx context.Context, q *probe, id, snapshot string, 
 		saved, ok := f.Columns[e.Path]
 		if !ok {
 			break
+		}
+		if q.pages.Pool != nil {
+			q.family = f
 		}
 		return saved.open(ctx, q.reader, e.Path, f.Rows)
 	}

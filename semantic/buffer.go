@@ -25,6 +25,7 @@ type probe struct {
 	reader evidence.Reader
 	pages  pagepool.Handle
 	missed bool
+	family *queryFamily
 }
 
 func newProbe(a evidence.Reader) probe { return probe{reader: a, pages: pagepool.From(a)} }

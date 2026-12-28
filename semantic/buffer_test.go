@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -55,11 +56,22 @@ func TestSealedWorkingSet(t *testing.T) {
 	c.setCount("new", 1)
 	g.sealed = ""
 	next := save()
+	tokens := []string{"12", "new", "12", "13", "14", "0", "0", "absent", "new", "999"}
 	for _, id := range []string{old, next, old} {
-		v, ok, err := m.TermCounts(ctx, a, id, "", e, []string{"12", "new", "12"})
-		if err != nil || !ok || v[0]+v[1] != 1 || v[0] != v[2] || (v[0] == 1) != (id == old) {
-			t.Fatal(v, err)
+		want := []int{1, 0, 1, 1, 1, 1, 1, 0, 0, 1}
+		if id == next {
+			want[0], want[1], want[2], want[8] = 0, 1, 0, 1
 		}
+		for range 2 {
+			v, ok, err := m.TermCounts(ctx, a, id, "", e, tokens)
+			if err != nil || !ok || !slices.Equal(v, want) {
+				t.Fatal(v, err)
+			}
+			v[0] = 99
+		}
+	}
+	if blockKey("v", []string{"a", "bc"}) == blockKey("v", []string{"ab", "c"}) {
+		t.Fatal("unframed terms")
 	}
 	if _, _, err := m.TermCount(ctx, a, old, "wrong", e, "12"); !errors.Is(err, ErrCutMismatch) {
 		t.Fatal(err)
