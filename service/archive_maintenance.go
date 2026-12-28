@@ -2,7 +2,6 @@ package service
 
 import (
 	"os"
-	"sync"
 
 	"github.com/ChronoBrew/KairosFlux/internal/maintenance"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
@@ -15,9 +14,9 @@ func (s *TemporalStore) ArchiveMaintenance(_ maintenance.Access, scope string) *
 	if !ok || k.raft != nil || k.wal == nil {
 		return nil
 	}
-	gate, _ := s.archiveGates.LoadOrStore(scope, new(sync.RWMutex))
+	gate, _ := s.archiveGates.LoadOrStore(scope, new(maintenance.Scope))
 	return &maintenance.Port{
-		Gate:   gate.(*sync.RWMutex),
+		Scope:  gate.(*maintenance.Scope),
 		Scan:   k.ScanRawEach,
 		Merges: k.storage.Compactions(),
 		Retire: func(key, digest string) error { return s.retireImmutable(k, key, digest) },

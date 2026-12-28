@@ -67,7 +67,7 @@ func collectRaw(store TemporalRawStore, start, end []byte) ([]proto.ScanEntry, e
 // 保证——见 temporal 包文档），GET_AS_OF/LIST_VERSIONS 走 ScanRaw 重放版本
 // 集合，ReplayFingerprint 做全量重放对账。
 type TemporalStore struct {
-	archiveGates sync.Map // archive scope -> *sync.RWMutex
+	archiveGates sync.Map // archive scope -> *maintenance.Scope
 	publications evolution.Hub
 	store        TemporalRawStore
 
