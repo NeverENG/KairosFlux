@@ -1,33 +1,34 @@
-# PR 复核样例
+# 从变更意图到反例核对
 
-在项目根目录执行以下命令。需要 gh 已登录并可读 NeverENG/KairosFlux。
+本例只读 NeverENG/KairosFlux。需要已登录的 gh 和 Codex，命令会向 Codex 发送公开 PR 元数据、补丁、路径和代码摘录。每次完整运行使用三个临时 Codex 会话，会消耗额度。
 
 ```sh
 repo=NeverENG/KairosFlux
 base=$(gh api "repos/$repo/commits/main" --jq .sha)
-gh pr list -R "$repo" --base main --json headRefOid,files \
-  --jq "{Base:\"$base\",Changes:map(select((.files|length)<=4 and (.files|length)>0 and all(.files[]; .changeType==\"MODIFIED\")) | {Head:.headRefOid,Paths:[.files[].path]})}" |
+gh pr list -R "$repo" --base main --limit 8 --json number,headRefOid,title,body,changedFiles \
+  --jq "{base:\"$base\",changes:map({number,head:.headRefOid,title,body:.body[:1500],changedFiles})}" |
   go run ./examples/prreview
 ```
 
-桌面端传入同次查询的主分支版本、PR 头版本与完整修改路径。适配器用只读 GraphQL 查询两边固定版本的 Git 对象，写入临时嵌入式引擎，用 Evidence 固定来源和 Snapshot，用 Dependency 记录每项判断实际读过的对象。按 PR 头版本返回建议。每次重新求值，不跨进程缓存图。应用保留结论，明确的评审请求、指派和要求修改优先于收起建议。没有可验证依据时不返回建议。
+1. 读取固定版本的差异和主分支归档。Codex 根据标题、正文、补丁和文件目录提炼可证伪的目标，提出两组检索词。模型无法运行提案中的命令。
+2. 从主分支检索实现、迁移后同名文件、同目录配置和测试。首轮核对提出缺口。另一个会话读补充检索结果和原反例计划，尝试推翻假设，不接收首轮的覆盖判定。
+3. KairosFlux 将差异、模型回答和文件写入临时嵌入式引擎，用 Evidence 固定快照，Dependency 规则按实际引用回读原始文件，校验摘录、位置和版本。两轮结论一致且引用有效时才允许收起。已有实现至少需要两个不同位置。原目标移除要求全部为修改已有文件，且完整清单确认所有原路径均不存在。其他情况留在待办。
+4. 命令按 PR 编号输出 JSON。桌面端缓存与主分支、提案头、编号、标题和正文摘要绑定的结果。明确指派和评审请求优先，用户仍可查阅收起项。命令自身不长期保存归档。
 
-## 2026-12-28 实测
+## 实跑记录
 
-主分支 079dc6d5e47301c44c95ca9be08112dd1dc93689。两次同步均为 5 条 PR、3 条收起、2 条保留。只读，无合入或关闭操作。
+远端 main 为 079dc6d。以下是一次桌面端实际运行的结果，未对 GitHub 写入。模型输出可能随运行变化，不能作为程序等价证明。
 
-| PR | 对照依据 | 建议 |
+| PR | 判断 | 后续 |
 |---|---|---|
-| #37 | raft/raft_persist.go、raft_replication.go、raft_election.go 已有增量持久化和单节点选举。service/fsm.go 还会读版本指针 | 复核旧补丁是否可以关闭 |
-| #27 | ci.yml 的 setup-go 仍为 v5，提案有四个 v6 引用，现只需检查一个位置 | 决定是否单独升级 |
-| #35 | 旧连接实现改为取消感知的发送。现有 kairnet/transport/connection.go 的两条发送路径均使用 send | 核心行为已有替代，收起 |
-| #45 | 6383323 的工作流与提案 blob 相同，bcb8174 后移除 | 目标不在，收起 |
-| #26 | 7d434ba 删除 security.yml，当前目录无该文件 | 旧升级失去目标，未证明已升级 |
+| #27 | 尚未覆盖 | 现有 CI 仍使用 setup-go v5，确认是否升至 v6 |
+| #37 | 部分覆盖 | 两轮各自找到了部分实现，未完整验证原提案的组合行为，保留复核 |
+| #35 | 已有实现 | 两条发送路径共享取消与关闭检查，收起 |
+| #45 | 原目标已移除 | 原审查工作流不存在，收起 |
+| #26 | 原目标已移除 | 旧安全扫描工作流不存在，收起。未证明已升级 |
 
-另外在该 main 的独立归档中运行六项测试，均通过且没有跳过。
+测试用例验证主分支原文变化、无效引用、两轮不同意和新增文件不能凭缺失路径被收起。运行 `go test -race ./examples/prreview` 可离线复核这些条件。
 
-```sh
-go test -race -count=1 -v ./kairnet/transport ./raft -run 'Test(ClosedWriterRejectsFrames|PersistAfterElection|PersistAfterAppendEntry|PersistenceTermAndVotedFor|PersistenceLog|LeaderAppendsLog)$'
-```
+## 边界
 
-文件相同用 Git blob 比对。对移动的连接实现和已删除的两份工作流，规则使用本次人工复核过的 Git 对象 ID，删除还需要目录证据。Raft 和 setup-go 用特定代码特征提示人工判断。测试佐证本次调查，不随客户端运行。此样例无法证明一般程序等价，也不应作为自动合并依据。
+每批最多八项，每项最多 24 个文件、40 KB 补丁。调查使用受限的文本检索，忽略大文件及二进制内容，不执行提案代码或仓库测试。两个会话使用同一模型和意图，可能出现共同误判。行号指向摘录起始行，校验只能证明代码来源，不能证明模型推断。目标移除不代表业务需求已经消失。

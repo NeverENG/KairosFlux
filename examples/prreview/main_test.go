@@ -1,56 +1,54 @@
 package main
 
 import (
-	"strings"
+	"bytes"
+	"encoding/json"
 	"testing"
 )
 
-func TestDecisionEvidence(t *testing.T) {
-	const path = workflows + "/ci.yml"
-	c := change{Head: "proposal", Paths: []string{path}}
-	in := input{Base: "base", Changes: []change{c}}
-	files := map[string]object{
-		"base:" + path:     {OID: "v5", Text: "- uses: actions/setup-go@v5"},
-		"proposal:" + path: {OID: "v6", Text: "- uses: actions/setup-go@v6"},
-	}
-	read := func() decision {
-		t.Helper()
-		got, err := evaluate(t.Context(), in, files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got[c.Head]
-	}
-	if d := read(); d.Quiet || !strings.Contains(d.Title, "v6") {
-		t.Fatal(d)
-	}
-	files["base:"+path] = files["proposal:"+path]
-	if !read().Quiet {
-		t.Fatal("identical content")
-	}
-	delete(files, "base:"+path)
-	if d := read(); d != (decision{}) {
-		t.Fatal("absent data cannot prove removal", d)
+func TestReviewProof(t *testing.T) {
+	for _, tt := range []struct {
+		name, state, second, fileChange string
+		changed, bad, quiet             bool
+	}{
+		{"agree", "covered", "covered", "modified", false, false, true},
+		{"disagree", "covered", "partial", "modified", false, false, false},
+		{"foreign citation", "covered", "covered", "modified", false, true, false},
+		{"changed source", "covered", "covered", "modified", true, false, false},
+		{"retired", "retired", "retired", "modified", false, false, true},
+		{"new file", "retired", "retired", "added", false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := proposal{change: change{Number: 8, Head: "head", Title: "change"}, Files: []patch{{Filename: "old/path", Status: tt.fileChange}}}
+			q := investigation{plan: plan{Number: 8, Intent: "test"}, Evidence: []excerpt{{1, "src", 1, "first"}, {2, "src", 2, "second"}}, MissingPaths: []string{"old/path"}}
+			v := verdict{Number: 8, State: tt.state, Title: "action", Reason: "reason", Counterexample: "limit", Citations: []int{1}}
+			w := v
+			w.State = tt.second
+			w.Citations = []int{2}
+			if tt.bad {
+				w.Citations = []int{12}
+			}
+			files := map[string]string{"src": "first\nsecond"}
+			if tt.changed {
+				files["src"] = "first\nother"
+			}
+			var out bytes.Buffer
+			if err := decide(t.Context(), &out, t.TempDir(), input{Base: "base"}, []proposal{p}, files, []investigation{q}, []investigation{q}, map[int]verdict{8: v}, map[int]verdict{8: w}); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]decision
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got) != 1 || got["8"].Quiet != tt.quiet {
+				t.Fatal(err, got)
+			}
+		})
 	}
 }
 
-func TestMovedPathLosesSupport(t *testing.T) {
-	c := change{Head: "pr", Paths: []string{"network/banNet/connection.go"}}
-	var revised bool
-	get := func(source, path string) object {
-		if source == "pr" {
-			return object{OID: "f362fe4c645f6a212f1fe09283e9d776601fe1cb"}
-		}
-		if path == transport && !revised {
-			return object{OID: "05b6b52ec6d94fbc18a238ed5ca0608eba6156b5"}
-		}
-		return object{}
-	}
-	if !judge(c, get).Quiet {
-		t.Fatal("missing reviewed replacement")
-	}
-	revised = true
-	if judge(c, get).Quiet {
-		t.Fatal("stale replacement")
+func TestMovedAndCounterEvidence(t *testing.T) {
+	p := proposal{Files: []patch{{Filename: "old/foo"}}}
+	q := plan{Challenge: []string{"legacy"}}
+	got := search(p, q, map[string]string{"new/foo": "replacement", "other": "legacy"}, true)
+	if len(got.Evidence) != 2 || len(got.MissingPaths) != 1 {
+		t.Fatal(got)
 	}
 }
