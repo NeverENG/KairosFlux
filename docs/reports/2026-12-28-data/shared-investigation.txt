@@ -1,0 +1,33 @@
+base=562e5ebe957dabee4d2bbee5a6db176889fd6da8
+candidate=5074e67e26083e070b29094f7220e4b67493c1ad
+go version go1.26.12 darwin/arm64
+base
+    agents_bench_test.go:67: terms=10000000 root=21f42302bea3938556b8028576762a2c27383234abc7f00de6912ea2a20e435f
+    investigation_scale_test.go:62: agents=1 shared=32 requests/s=43774 p50=9.875µs p99=22.458µs alloc/request=14844 reads=92 {Budget:4194304 Resident:1160510 Protected:1160510 Entries:92 Hits:133028 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:62: agents=1 shared=16 requests/s=2179 p50=390.583µs p99=962.791µs alloc/request=1432888 reads=32132 {Budget:4194304 Resident:4133384 Protected:3053985 Entries:344 Hits:100983 Loads:32132 Joined:5 Evictions:31788 Bypassed:0 Invalidated:0 Prefetched:10250}
+    investigation_scale_test.go:62: agents=1 shared=0 requests/s=1470 p50=654.541µs p99=1.179375ms alloc/request=2822538 reads=63972 {Budget:4194304 Resident:4110335 Protected:3078584 Entries:335 Hits:69138 Loads:63972 Joined:10 Evictions:63637 Bypassed:0 Invalidated:0 Prefetched:23552}
+    investigation_scale_test.go:62: agents=8 shared=32 requests/s=94389 p50=68.334µs p99=231.75µs alloc/request=5048 reads=92 {Budget:4194304 Resident:1160510 Protected:1160510 Entries:92 Hits:132736 Loads:92 Joined:292 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:62: agents=8 shared=16 requests/s=7032 p50=1.030458ms p99=2.188125ms alloc/request=1420129 reads=32112 {Budget:4194304 Resident:4109591 Protected:3052421 Entries:339 Hits:100810 Loads:32112 Joined:198 Evictions:31773 Bypassed:0 Invalidated:0 Prefetched:3588}
+    investigation_scale_test.go:62: agents=8 shared=0 requests/s=3546 p50=2.133334ms p99=3.43275ms alloc/request=2834804 reads=64281 {Budget:4194304 Resident:4112126 Protected:3083732 Entries:336 Hits:68754 Loads:64281 Joined:85 Evictions:63945 Bypassed:0 Invalidated:0 Prefetched:7130}
+    investigation_scale_test.go:62: agents=32 shared=32 requests/s=84594 p50=260.417µs p99=1.846292ms alloc/request=5098 reads=92 {Budget:4194304 Resident:1160510 Protected:1160510 Entries:92 Hits:131898 Loads:92 Joined:1130 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:32}
+    investigation_scale_test.go:62: agents=32 shared=16 requests/s=7898 p50=3.675708ms p99=9.254334ms alloc/request=1426148 reads=32352 {Budget:4194304 Resident:4102098 Protected:3060716 Entries:341 Hits:100133 Loads:32352 Joined:635 Evictions:32011 Bypassed:0 Invalidated:0 Prefetched:86}
+    investigation_scale_test.go:62: agents=32 shared=0 requests/s=4021 p50=7.517458ms p99=14.288208ms alloc/request=2823876 reads=63907 {Budget:4194304 Resident:4125839 Protected:3065147 Entries:337 Hits:68967 Loads:63907 Joined:246 Evictions:63570 Bypassed:0 Invalidated:0 Prefetched:122}
+--- PASS: TestAgentPoolScale (65.12s)
+candidate
+    agents_bench_test.go:67: terms=10000000 root=21f42302bea3938556b8028576762a2c27383234abc7f00de6912ea2a20e435f
+    investigation_scale_test.go:62: agents=1 shared=32 requests/s=76087 p50=917ns p99=9.042µs alloc/request=11640 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2084 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:62: agents=1 shared=16 requests/s=2069 p50=414.833µs p99=1.079083ms alloc/request=1465786 reads=32161 {Budget:4194304 Resident:4100172 Protected:3068037 Entries:340 Hits:39289 Loads:32161 Joined:6 Evictions:31821 Bypassed:0 Invalidated:0 Prefetched:10264}
+    investigation_scale_test.go:62: agents=1 shared=0 requests/s=1451 p50=658.541µs p99=1.235708ms alloc/request=2860095 reads=63939 {Budget:4194304 Resident:4119495 Protected:3073942 Entries:336 Hits:69170 Loads:63939 Joined:11 Evictions:63603 Bypassed:0 Invalidated:0 Prefetched:23552}
+    investigation_scale_test.go:62: agents=8 shared=32 requests/s=648666 p50=1.167µs p99=39.833µs alloc/request=5317 reads=92 {Budget:4194304 Resident:1164606 Protected:896835 Entries:92 Hits:2712 Loads:92 Joined:268 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:62: agents=8 shared=16 requests/s=7055 p50=1.02275ms p99=2.22075ms alloc/request=1444332 reads=32084 {Budget:4194304 Resident:4116299 Protected:3051967 Entries:342 Hits:50320 Loads:32084 Joined:156 Evictions:31742 Bypassed:0 Invalidated:0 Prefetched:3447}
+    investigation_scale_test.go:62: agents=8 shared=0 requests/s=3545 p50=2.12625ms p99=3.506666ms alloc/request=2863506 reads=64004 {Budget:4194304 Resident:4108313 Protected:3077260 Entries:334 Hits:69060 Loads:64004 Joined:56 Evictions:63670 Bypassed:0 Invalidated:0 Prefetched:7078}
+    investigation_scale_test.go:62: agents=32 shared=32 requests/s=407103 p50=1.834µs p99=2.071041ms alloc/request=5431 reads=92 {Budget:4194304 Resident:1164606 Protected:1164606 Entries:92 Hits:4926 Loads:92 Joined:1126 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:24}
+    investigation_scale_test.go:62: agents=32 shared=16 requests/s=7599 p50=3.777333ms p99=9.784583ms alloc/request=1437798 reads=32119 {Budget:4194304 Resident:4109884 Protected:3052419 Entries:340 Hits:52516 Loads:32119 Joined:709 Evictions:31779 Bypassed:0 Invalidated:0 Prefetched:97}
+    investigation_scale_test.go:62: agents=32 shared=0 requests/s=3944 p50=7.674042ms p99=14.48275ms alloc/request=2866000 reads=63942 {Budget:4194304 Resident:4091839 Protected:3068823 Entries:335 Hits:68998 Loads:63942 Joined:180 Evictions:63607 Bypassed:0 Invalidated:0 Prefetched:83}
+--- PASS: TestAgentPoolScale (45.16s)
+    shared_test.go:75: A2A agents=32 shared=false calls=64 elapsed=17.458875ms p50=15.894958ms max=17.222791ms
+    shared_test.go:75: A2A agents=32 shared=true calls=2 elapsed=1.565625ms p50=1.524334ms max=1.55375ms
+    shared_test.go:75: A2A agents=32 shared=false calls=64 elapsed=18.366459ms p50=16.059959ms max=18.019542ms
+    shared_test.go:75: A2A agents=32 shared=true calls=2 elapsed=1.313042ms p50=1.244042ms max=1.285125ms
+    shared_test.go:75: A2A agents=32 shared=false calls=64 elapsed=24.588166ms p50=22.329417ms max=24.420542ms
+    shared_test.go:75: A2A agents=32 shared=true calls=2 elapsed=1.855125ms p50=1.814083ms max=1.835875ms

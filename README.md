@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
+[Shared investigations (Chinese)](docs/proposals/023-shared-investigation.md) · Reuse verified evidence within a pinned authority set while evaluating each question independently. [A2A and batch measurements](docs/reports/2026-12-28-shared-investigation.md)
+
 [Semantic buffer pool and adaptive reads (Chinese)](docs/proposals/022-semantic-buffer-pool.md) · Share verified pages within a Workplace and probe a batch at one generation. [Concurrent measurements](docs/reports/2026-12-28-semantic-buffer.md)
 
 [Persistent reachability and lazy statistics (Chinese)](docs/proposals/021-persistent-reachability.md) · Recover reference counts from checked WAL-backed pages and query one term without opening the entire survey. [Cold-start measurements](docs/reports/2026-12-28-lazy-recovery.md)
