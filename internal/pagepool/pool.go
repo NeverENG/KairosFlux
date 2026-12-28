@@ -6,6 +6,7 @@ import (
 	"container/list"
 	"context"
 	"hash/maphash"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -120,6 +121,8 @@ func (s *shard) insert(k key, v any, weight int64) {
 		s.remove(s.probation.Back())
 		s.stats.Evictions++
 	}
+	// Directory links may be substrings of a much larger decoded page.
+	k.id = strings.Clone(k.id)
 	s.entries[k] = s.probation.PushFront(&item{key: k, value: v, weight: weight})
 	s.stats.Resident += weight
 }

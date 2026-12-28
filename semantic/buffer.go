@@ -55,8 +55,8 @@ func descriptor[T any](raw []byte) (*T, int64, error) {
 	return v, 512 + int64(len(raw))*12, nil
 }
 func decodeBranch(raw []byte) (*radix, int64, error) {
-	page := make([]string, 0, min(127, bytes.Count(raw, []byte{','})+1))
-	if json.Unmarshal(raw, &page) != nil || len(page) < 3 || len(page) > 127 || page[0] != ":" {
+	page, err := directoryTags(raw)
+	if err != nil || len(page) < 3 || len(page) > 127 || page[0] != ":" {
 		return nil, 0, evidence.ErrEvidence
 	}
 	nodes := len(page)
@@ -84,8 +84,11 @@ type histogram struct {
 }
 
 func decodeHistogram(raw []byte) (*histogram, int64, error) {
-	var h histogram
-	if json.Unmarshal(raw, &h.counts) != nil || len(h.counts) == 0 || len(h.counts) > pageCapacity {
+	h := histogram{counts: plainCounts(string(raw))}
+	if h.counts == nil && json.Unmarshal(raw, &h.counts) != nil {
+		return nil, 0, evidence.ErrEvidence
+	}
+	if len(h.counts) == 0 || len(h.counts) > pageCapacity {
 		return nil, 0, evidence.ErrEvidence
 	}
 	h.sum = total(h.counts, int(^uint(0)>>1))
