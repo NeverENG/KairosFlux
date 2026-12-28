@@ -1,0 +1,208 @@
+base=822753937530e3cd234cee795e8a4f9f1c2488f2
+candidate=aa53ae811de53d78d8163ff721ed202cd45f967f
+go version go1.26.12 darwin/arm64
+    execution_scale_test.go:41: terms=10000000 root=21f42302bea3938556b8028576762a2c27383234abc7f00de6912ea2a20e435f
+round=1 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=972344 p50=917ns p99=1.625µs alloc/request=1978 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1090 p50=542.333µs p99=3.625708ms alloc/request=1475070 reads=32208 {Budget:4194304 Resident:4115452 Protected:3054514 Entries:340 Hits:39594 Loads:32208 Joined:8 Evictions:31868 Bypassed:0 Invalidated:0 Prefetched:10285}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1413 p50=680.75µs p99=1.229292ms alloc/request=2897104 reads=64228 {Budget:4194304 Resident:4111410 Protected:3077106 Entries:336 Hits:68878 Loads:64228 Joined:16 Evictions:63892 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2378630 p50=1.125µs p99=30.292µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=6973 p50=1.046208ms p99=2.292167ms alloc/request=1461725 reads=32346 {Budget:4194304 Resident:4114154 Protected:3042796 Entries:341 Hits:51329 Loads:32346 Joined:71 Evictions:32005 Bypassed:0 Invalidated:0 Prefetched:3545}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3525 p50=2.131167ms p99=3.589875ms alloc/request=2888113 reads=63912 {Budget:4194304 Resident:4132020 Protected:3086577 Entries:337 Hits:69173 Loads:63912 Joined:37 Evictions:63575 Bypassed:0 Invalidated:0 Prefetched:7114}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1613375 p99=2120291
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1755679 p50=1.458µs p99=187.667µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4436584 p99=6072417
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7635 p50=3.787166ms p99=9.96225ms alloc/request=1470440 reads=32369 {Budget:4194304 Resident:4096399 Protected:3060853 Entries:341 Hits:53047 Loads:32369 Joined:154 Evictions:32028 Bypassed:0 Invalidated:0 Prefetched:90}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=7929708 p99=9674667
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3826 p50=7.89425ms p99=15.400708ms alloc/request=2892868 reads=63853 {Budget:4194304 Resident:4123932 Protected:3076805 Entries:340 Hits:69146 Loads:63853 Joined:123 Evictions:63513 Bypassed:0 Invalidated:0 Prefetched:151}
+round=1 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=912588 p50=1µs p99=2.75µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1079 p50=536.208µs p99=3.663ms alloc/request=932378 reads=32586 {Budget:4194304 Resident:4124802 Protected:3074734 Entries:339 Hits:39214 Loads:32586 Joined:10 Evictions:32247 Bypassed:0 Invalidated:0 Prefetched:10378}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1447 p50=645.375µs p99=1.40325ms alloc/request=1438345 reads=63929 {Budget:4194304 Resident:4128632 Protected:3078281 Entries:337 Hits:69186 Loads:63929 Joined:7 Evictions:63592 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2094605 p50=1.084µs p99=35.125µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8441 p50=848.666µs p99=1.943333ms alloc/request=730802 reads=32603 {Budget:4194304 Resident:4099974 Protected:3066630 Entries:339 Hits:51387 Loads:32603 Joined:140 Evictions:32264 Bypassed:0 Invalidated:0 Prefetched:3602}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4305 p50=1.710917ms p99=3.102459ms alloc/request=1418257 reads=63999 {Budget:4194304 Resident:4143246 Protected:3075699 Entries:337 Hits:69079 Loads:63999 Joined:44 Evictions:63662 Bypassed:0 Invalidated:0 Prefetched:7214}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=933000 p99=1635875
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2175830 p50=1.417µs p99=161.084µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3302625 p99=5683708
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=10999 p50=2.2685ms p99=7.449209ms alloc/request=716611 reads=32104 {Budget:4194304 Resident:4120173 Protected:3057463 Entries:342 Hits:51918 Loads:32104 Joined:108 Evictions:31762 Bypassed:0 Invalidated:0 Prefetched:126}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5216458 p99=7535875
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5059 p50=5.865667ms p99=13.095166ms alloc/request=1419663 reads=63928 {Budget:4194304 Resident:4128410 Protected:3068747 Entries:337 Hits:69104 Loads:63928 Joined:90 Evictions:63591 Bypassed:0 Invalidated:0 Prefetched:199}
+round=2 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1041577 p50=875ns p99=2.166µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1089 p50=528.208µs p99=3.837042ms alloc/request=912816 reads=32200 {Budget:4194304 Resident:4109626 Protected:3052895 Entries:340 Hits:39382 Loads:32200 Joined:4 Evictions:31860 Bypassed:0 Invalidated:0 Prefetched:10292}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1461 p50=655.875µs p99=1.398916ms alloc/request=1433570 reads=63972 {Budget:4194304 Resident:4090361 Protected:3072396 Entries:334 Hits:69145 Loads:63972 Joined:5 Evictions:63638 Bypassed:0 Invalidated:0 Prefetched:23552}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2397891 p50=1.084µs p99=38.209µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8458 p50=850.875µs p99=1.873ms alloc/request=707432 reads=32224 {Budget:4194304 Resident:4104915 Protected:3035919 Entries:339 Hits:50845 Loads:32224 Joined:101 Evictions:31885 Bypassed:0 Invalidated:0 Prefetched:3550}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4302 p50=1.737167ms p99=3.1115ms alloc/request=1406932 reads=63934 {Budget:4194304 Resident:4111406 Protected:3080549 Entries:335 Hits:69152 Loads:63934 Joined:36 Evictions:63599 Bypassed:0 Invalidated:0 Prefetched:7205}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1010875 p99=1498583
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2180268 p50=1.416µs p99=139.292µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3441292 p99=5831959
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=10456 p50=2.474916ms p99=8.382791ms alloc/request=707966 reads=32129 {Budget:4194304 Resident:4126769 Protected:3044244 Entries:341 Hits:52157 Loads:32129 Joined:100 Evictions:31788 Bypassed:0 Invalidated:0 Prefetched:124}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5261208 p99=7287583
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5417 p50=5.244791ms p99=12.932ms alloc/request=1409889 reads=63955 {Budget:4194304 Resident:4121890 Protected:3072717 Entries:336 Hits:69084 Loads:63955 Joined:83 Evictions:63619 Bypassed:0 Invalidated:0 Prefetched:169}
+round=2 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=994778 p50=916ns p99=2.208µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1069 p50=540.25µs p99=4.061833ms alloc/request=1468406 reads=32214 {Budget:4194304 Resident:4116224 Protected:3054145 Entries:342 Hits:39369 Loads:32214 Joined:3 Evictions:31872 Bypassed:0 Invalidated:0 Prefetched:10294}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1431 p50=669.667µs p99=1.176458ms alloc/request=2878018 reads=63997 {Budget:4194304 Resident:4103854 Protected:3073412 Entries:333 Hits:69115 Loads:63997 Joined:10 Evictions:63664 Bypassed:0 Invalidated:0 Prefetched:23552}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2578799 p50=1.042µs p99=34.541µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=7031 p50=1.02975ms p99=2.289125ms alloc/request=1446389 reads=32191 {Budget:4194304 Resident:4116081 Protected:3059114 Entries:339 Hits:50189 Loads:32191 Joined:86 Evictions:31852 Bypassed:0 Invalidated:0 Prefetched:3485}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3557 p50=2.134542ms p99=3.559833ms alloc/request=2871138 reads=63890 {Budget:4194304 Resident:4089722 Protected:3066745 Entries:334 Hits:69194 Loads:63890 Joined:38 Evictions:63556 Bypassed:0 Invalidated:0 Prefetched:6958}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1535000 p99=2505958
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1967971 p50=1.458µs p99=129.75µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4405291 p99=6178166
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7831 p50=3.595625ms p99=8.680125ms alloc/request=1449846 reads=32381 {Budget:4194304 Resident:4108916 Protected:3064691 Entries:338 Hits:51947 Loads:32381 Joined:154 Evictions:32043 Bypassed:0 Invalidated:0 Prefetched:102}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=7985292 p99=10197709
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3855 p50=7.73775ms p99=16.03075ms alloc/request=2891392 reads=63910 {Budget:4194304 Resident:4112697 Protected:3080826 Entries:335 Hits:69100 Loads:63910 Joined:112 Evictions:63575 Bypassed:0 Invalidated:0 Prefetched:131}
+round=3 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1006429 p50=875ns p99=1.583µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1045 p50=566.584µs p99=3.512542ms alloc/request=1486633 reads=32060 {Budget:4194304 Resident:4126208 Protected:3047658 Entries:341 Hits:39937 Loads:32060 Joined:5 Evictions:31719 Bypassed:0 Invalidated:0 Prefetched:10255}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1357 p50=723.167µs p99=1.228292ms alloc/request=2945153 reads=64298 {Budget:4194304 Resident:4108853 Protected:3086593 Entries:335 Hits:68805 Loads:64298 Joined:19 Evictions:63963 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2111162 p50=1.416µs p99=38.083µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=6707 p50=1.07325ms p99=2.496917ms alloc/request=1465724 reads=32111 {Budget:4194304 Resident:4111062 Protected:3050712 Entries:340 Hits:52532 Loads:32111 Joined:31 Evictions:31771 Bypassed:0 Invalidated:0 Prefetched:3476}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3417 p50=2.179583ms p99=3.701083ms alloc/request=2933094 reads=63987 {Budget:4194304 Resident:4133346 Protected:3057993 Entries:340 Hits:69094 Loads:63987 Joined:41 Evictions:63647 Bypassed:0 Invalidated:0 Prefetched:7020}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1657500 p99=2437208
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1948465 p50=1.666µs p99=143.667µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4488416 p99=6492250
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7612 p50=3.722459ms p99=8.880875ms alloc/request=1462573 reads=32081 {Budget:4194304 Resident:4124025 Protected:3033065 Entries:342 Hits:51405 Loads:32081 Joined:100 Evictions:31739 Bypassed:0 Invalidated:0 Prefetched:91}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=7938875 p99=9672125
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3833 p50=7.801208ms p99=15.536958ms alloc/request=2935061 reads=64197 {Budget:4194304 Resident:4118488 Protected:3062311 Entries:339 Hits:68744 Loads:64197 Joined:181 Evictions:63858 Bypassed:0 Invalidated:0 Prefetched:194}
+round=3 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1058990 p50=834ns p99=1.583µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1071 p50=515.75µs p99=3.894542ms alloc/request=919843 reads=32161 {Budget:4194304 Resident:4129143 Protected:3068488 Entries:341 Hits:39832 Loads:32161 Joined:9 Evictions:31820 Bypassed:0 Invalidated:0 Prefetched:10253}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1489 p50=630.917µs p99=1.322333ms alloc/request=1442007 reads=63957 {Budget:4194304 Resident:4122953 Protected:3085589 Entries:336 Hits:69152 Loads:63957 Joined:13 Evictions:63621 Bypassed:0 Invalidated:0 Prefetched:23550}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2738883 p50=1.25µs p99=24.417µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8753 p50=833.25µs p99=1.897541ms alloc/request=712446 reads=32124 {Budget:4194304 Resident:4126808 Protected:3057355 Entries:343 Hits:53609 Loads:32124 Joined:29 Evictions:31781 Bypassed:0 Invalidated:0 Prefetched:3534}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4346 p50=1.693125ms p99=3.049959ms alloc/request=1418747 reads=63962 {Budget:4194304 Resident:4125892 Protected:3061514 Entries:336 Hits:69127 Loads:63962 Joined:33 Evictions:63626 Bypassed:0 Invalidated:0 Prefetched:7169}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=911208 p99=1471417
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1809721 p50=1.667µs p99=118.625µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3404917 p99=5531208
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=10451 p50=2.332959ms p99=8.092292ms alloc/request=709767 reads=32075 {Budget:4194304 Resident:4126624 Protected:3050648 Entries:342 Hits:51147 Loads:32075 Joined:76 Evictions:31733 Bypassed:0 Invalidated:0 Prefetched:140}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5225292 p99=7402250
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5729 p50=5.077959ms p99=11.342917ms alloc/request=1417561 reads=63939 {Budget:4194304 Resident:4118301 Protected:3073351 Entries:338 Hits:69075 Loads:63939 Joined:108 Evictions:63601 Bypassed:0 Invalidated:0 Prefetched:248}
+round=4 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1058034 p50=875ns p99=1.417µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1164 p50=488.208µs p99=3.580791ms alloc/request=926187 reads=32274 {Budget:4194304 Resident:4131709 Protected:3048941 Entries:341 Hits:38857 Loads:32274 Joined:7 Evictions:31933 Bypassed:0 Invalidated:0 Prefetched:10308}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1220 p50=701.834µs p99=1.729208ms alloc/request=1441819 reads=63968 {Budget:4194304 Resident:4129600 Protected:3074538 Entries:339 Hits:69144 Loads:63968 Joined:10 Evictions:63629 Bypassed:0 Invalidated:0 Prefetched:23550}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2311732 p50=1.208µs p99=38.125µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8818 p50=824.25µs p99=1.769167ms alloc/request=722565 reads=32217 {Budget:4194304 Resident:4116539 Protected:3055740 Entries:341 Hits:50931 Loads:32217 Joined:118 Evictions:31876 Bypassed:0 Invalidated:0 Prefetched:3518}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4434 p50=1.660041ms p99=2.972334ms alloc/request=1419810 reads=63900 {Budget:4194304 Resident:4120544 Protected:3073530 Entries:338 Hits:69182 Loads:63900 Joined:40 Evictions:63562 Bypassed:0 Invalidated:0 Prefetched:7090}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=914541 p99=1559583
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2265697 p50=1.583µs p99=109.167µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3381667 p99=5480709
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=11449 p50=2.214041ms p99=7.193375ms alloc/request=718081 reads=32223 {Budget:4194304 Resident:4112264 Protected:3035230 Entries:340 Hits:51304 Loads:32223 Joined:123 Evictions:31883 Bypassed:0 Invalidated:0 Prefetched:143}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5165042 p99=7077958
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5478 p50=5.093292ms p99=13.133709ms alloc/request=1419158 reads=63879 {Budget:4194304 Resident:4102167 Protected:3074233 Entries:336 Hits:69138 Loads:63879 Joined:105 Evictions:63543 Bypassed:0 Invalidated:0 Prefetched:205}
+round=4 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1041665 p50=834ns p99=1.5µs alloc/request=3317 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1582 p50=517.667µs p99=2.019084ms alloc/request=1468142 reads=32238 {Budget:4194304 Resident:4110780 Protected:3043794 Entries:341 Hits:38894 Loads:32238 Joined:6 Evictions:31897 Bypassed:0 Invalidated:0 Prefetched:10310}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1446 p50=661µs p99=1.202625ms alloc/request=2879133 reads=64024 {Budget:4194304 Resident:4119868 Protected:3056721 Entries:339 Hits:69087 Loads:64024 Joined:11 Evictions:63685 Bypassed:0 Invalidated:0 Prefetched:23550}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2833622 p50=1.084µs p99=31.583µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=7132 p50=1.0265ms p99=2.229917ms alloc/request=1450645 reads=32150 {Budget:4194304 Resident:4124928 Protected:3051726 Entries:344 Hits:51265 Loads:32150 Joined:43 Evictions:31806 Bypassed:0 Invalidated:0 Prefetched:3532}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3557 p50=2.121125ms p99=3.648959ms alloc/request=2879970 reads=63934 {Budget:4194304 Resident:4127526 Protected:3074079 Entries:338 Hits:69152 Loads:63934 Joined:36 Evictions:63596 Bypassed:0 Invalidated:0 Prefetched:7065}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1578916 p99=2461083
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1407802 p50=1.375µs p99=264.25µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4413459 p99=6119750
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7846 p50=3.583167ms p99=9.435458ms alloc/request=1445104 reads=32224 {Budget:4194304 Resident:4106111 Protected:3070330 Entries:340 Hits:50840 Loads:32224 Joined:170 Evictions:31884 Bypassed:0 Invalidated:0 Prefetched:109}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=7698167 p99=9332791
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3913 p50=7.622166ms p99=15.37225ms alloc/request=2872567 reads=63850 {Budget:4194304 Resident:4121009 Protected:3076602 Entries:337 Hits:69173 Loads:63850 Joined:99 Evictions:63513 Bypassed:0 Invalidated:0 Prefetched:135}
+round=5 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1042858 p50=875ns p99=1.416µs alloc/request=2779 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1591 p50=496.833µs p99=1.941167ms alloc/request=1482622 reads=32311 {Budget:4194304 Resident:4143488 Protected:3071908 Entries:345 Hits:39556 Loads:32311 Joined:7 Evictions:31966 Bypassed:0 Invalidated:0 Prefetched:10321}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1467 p50=655µs p99=1.138ms alloc/request=2898087 reads=64030 {Budget:4194304 Resident:4106873 Protected:3069409 Entries:337 Hits:69079 Loads:64030 Joined:13 Evictions:63693 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2407763 p50=1.083µs p99=58.708µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=7023 p50=1.036084ms p99=2.160167ms alloc/request=1460910 reads=32108 {Budget:4194304 Resident:4102734 Protected:3055646 Entries:339 Hits:52082 Loads:32108 Joined:68 Evictions:31769 Bypassed:0 Invalidated:0 Prefetched:3494}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3579 p50=2.089917ms p99=3.51825ms alloc/request=2892714 reads=63934 {Budget:4194304 Resident:4130796 Protected:3083941 Entries:336 Hits:69168 Loads:63934 Joined:20 Evictions:63598 Bypassed:0 Invalidated:0 Prefetched:7005}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1607041 p99=1975250
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2225482 p50=1.375µs p99=173.5µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4405083 p99=6295875
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7739 p50=3.735417ms p99=8.969833ms alloc/request=1457062 reads=32087 {Budget:4194304 Resident:4113538 Protected:3047944 Entries:340 Hits:51127 Loads:32087 Joined:84 Evictions:31747 Bypassed:0 Invalidated:0 Prefetched:72}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=8071792 p99=15366375
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3165 p50=8.495541ms p99=30.50875ms alloc/request=2894616 reads=63948 {Budget:4194304 Resident:4124408 Protected:3077510 Entries:338 Hits:69074 Loads:63948 Joined:100 Evictions:63610 Bypassed:0 Invalidated:0 Prefetched:169}
+round=5 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1023531 p50=834ns p99=2.25µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1521 p50=520.125µs p99=2.187792ms alloc/request=921649 reads=32331 {Budget:4194304 Resident:4109319 Protected:3057405 Entries:341 Hits:39537 Loads:32331 Joined:6 Evictions:31990 Bypassed:0 Invalidated:0 Prefetched:10354}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1434 p50=659.958µs p99=1.406ms alloc/request=1440009 reads=63910 {Budget:4194304 Resident:4124004 Protected:3077050 Entries:338 Hits:69203 Loads:63910 Joined:9 Evictions:63572 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2159199 p50=1.583µs p99=29.75µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8675 p50=826.458µs p99=1.848708ms alloc/request=715569 reads=32149 {Budget:4194304 Resident:4114104 Protected:3052713 Entries:339 Hits:52158 Loads:32149 Joined:47 Evictions:31810 Bypassed:0 Invalidated:0 Prefetched:3511}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4249 p50=1.755708ms p99=3.095459ms alloc/request=1433113 reads=64407 {Budget:4194304 Resident:4117654 Protected:3065038 Entries:339 Hits:68649 Loads:64407 Joined:66 Evictions:64068 Bypassed:0 Invalidated:0 Prefetched:7226}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=995500 p99=1552000
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=1782807 p50=1.708µs p99=121.084µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3757583 p99=6332542
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=10803 p50=2.33675ms p99=7.534459ms alloc/request=713684 reads=32171 {Budget:4194304 Resident:4121153 Protected:3067471 Entries:341 Hits:51656 Loads:32171 Joined:79 Evictions:31830 Bypassed:0 Invalidated:0 Prefetched:124}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5352083 p99=7760917
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5270 p50=5.424917ms p99=12.391375ms alloc/request=1413518 reads=63998 {Budget:4194304 Resident:4102949 Protected:3074431 Entries:335 Hits:69012 Loads:63998 Joined:112 Evictions:63663 Bypassed:0 Invalidated:0 Prefetched:277}
+round=6 side=candidate
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1065557 p50=834ns p99=1.375µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1564 p50=507.292µs p99=2.1565ms alloc/request=919350 reads=32219 {Budget:4194304 Resident:4105419 Protected:3045684 Entries:339 Hits:39235 Loads:32219 Joined:4 Evictions:31880 Bypassed:0 Invalidated:0 Prefetched:10270}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1456 p50=660.292µs p99=1.377292ms alloc/request=1430521 reads=63956 {Budget:4194304 Resident:4098472 Protected:3085586 Entries:334 Hits:69154 Loads:63956 Joined:12 Evictions:63622 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2348171 p50=1.584µs p99=24.459µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=8503 p50=845.542µs p99=1.836583ms alloc/request=712236 reads=32082 {Budget:4194304 Resident:4127740 Protected:3049112 Entries:343 Hits:51501 Loads:32082 Joined:35 Evictions:31739 Bypassed:0 Invalidated:0 Prefetched:3547}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=4301 p50=1.701ms p99=3.065583ms alloc/request=1420566 reads=64200 {Budget:4194304 Resident:4135981 Protected:3081179 Entries:340 Hits:68867 Loads:64200 Joined:55 Evictions:63860 Bypassed:0 Invalidated:0 Prefetched:7004}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=993375 p99=2052417
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2066424 p50=1.5µs p99=90.125µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=3516333 p99=5875625
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=10346 p50=2.481166ms p99=8.126292ms alloc/request=713452 reads=32173 {Budget:4194304 Resident:4134925 Protected:3049289 Entries:343 Hits:51126 Loads:32173 Joined:95 Evictions:31830 Bypassed:0 Invalidated:0 Prefetched:177}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=5427541 p99=7791625
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=5190 p50=5.403542ms p99=13.290417ms alloc/request=1413450 reads=64086 {Budget:4194304 Resident:4103761 Protected:3067295 Entries:338 Hits:68870 Loads:64086 Joined:166 Evictions:63748 Bypassed:0 Invalidated:0 Prefetched:180}
+round=6 side=base
+    investigation_scale_test.go:54: agents=1 shared=32 requests/s=1043523 p50=834ns p99=1.708µs alloc/request=3255 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=1 shared=16 requests/s=1567 p50=513.834µs p99=1.978542ms alloc/request=1474855 reads=32145 {Budget:4194304 Resident:4124202 Protected:3047764 Entries:341 Hits:39308 Loads:32145 Joined:5 Evictions:31804 Bypassed:0 Invalidated:0 Prefetched:10252}
+    investigation_scale_test.go:54: agents=1 shared=0 requests/s=1484 p50=650.625µs p99=1.141791ms alloc/request=2899795 reads=63989 {Budget:4194304 Resident:4091451 Protected:3070798 Entries:332 Hits:69120 Loads:63989 Joined:13 Evictions:63657 Bypassed:0 Invalidated:0 Prefetched:23551}
+    investigation_scale_test.go:54: agents=8 shared=32 requests/s=2277453 p50=1.292µs p99=34.833µs alloc/request=889 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:54: agents=8 shared=16 requests/s=6990 p50=1.044083ms p99=2.327166ms alloc/request=1472768 reads=32589 {Budget:4194304 Resident:4110655 Protected:3048004 Entries:343 Hits:50217 Loads:32589 Joined:76 Evictions:32246 Bypassed:0 Invalidated:0 Prefetched:3533}
+    investigation_scale_test.go:54: agents=8 shared=0 requests/s=3585 p50=2.097625ms p99=3.446959ms alloc/request=2892965 reads=63902 {Budget:4194304 Resident:4126651 Protected:3083016 Entries:338 Hits:69187 Loads:63902 Joined:33 Evictions:63564 Bypassed:0 Invalidated:0 Prefetched:7037}
+    investigation_scale_test.go:40: cold agents=32 shared=32 p50=1562542 p99=2458208
+    investigation_scale_test.go:54: agents=32 shared=32 requests/s=2302417 p50=1.625µs p99=114.75µs alloc/request=888 reads=92 {Budget:4194304 Resident:1164606 Protected:161532 Entries:92 Hits:2086 Loads:92 Joined:0 Evictions:0 Bypassed:0 Invalidated:0 Prefetched:23}
+    investigation_scale_test.go:40: cold agents=32 shared=16 p50=4393000 p99=6299250
+    investigation_scale_test.go:54: agents=32 shared=16 requests/s=7865 p50=3.582458ms p99=9.747208ms alloc/request=1456783 reads=32251 {Budget:4194304 Resident:4097845 Protected:3042781 Entries:340 Hits:51009 Loads:32251 Joined:134 Evictions:31911 Bypassed:0 Invalidated:0 Prefetched:98}
+    investigation_scale_test.go:40: cold agents=32 shared=0 p50=7642417 p99=9338625
+    investigation_scale_test.go:54: agents=32 shared=0 requests/s=3989 p50=7.536ms p99=15.910584ms alloc/request=2902971 reads=63924 {Budget:4194304 Resident:4126198 Protected:3073626 Entries:338 Hits:69082 Loads:63924 Joined:116 Evictions:63586 Bypassed:0 Invalidated:0 Prefetched:101}
+round=1 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=15427667 p99=18350667 mean_open=20330307
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=28187000 p99=32437083 mean_open=14959463
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=36710459 p99=41510250 mean_open=13072161
+round=1 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8143875 p99=8773500 mean_open=12054245
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=20182583 p99=23424625 mean_open=12110562
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=28971000 p99=32437500 mean_open=12534250
+round=2 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8226834 p99=9175000 mean_open=12293796
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=20319834 p99=23093500 mean_open=12745041
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=29312125 p99=33171292 mean_open=11847171
+round=2 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=14212542 p99=18081541 mean_open=18880260
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=29515667 p99=34287667 mean_open=14019104
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=37641417 p99=41912959 mean_open=13606807
+round=3 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=15069042 p99=19459125 mean_open=18612849
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=29225375 p99=32922334 mean_open=14866250
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=37256375 p99=41544375 mean_open=13318406
+round=3 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8199792 p99=9180750 mean_open=11859911
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=20336708 p99=23168375 mean_open=12374557
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=28101250 p99=31625083 mean_open=12794921
+round=4 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8038208 p99=8953667 mean_open=11386698
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=20176666 p99=22949333 mean_open=12612546
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=27887083 p99=32430500 mean_open=12308046
+round=4 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=15332708 p99=18371292 mean_open=17360906
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=29050459 p99=32372750 mean_open=13646880
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=36812791 p99=48115084 mean_open=13319578
+round=5 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=14019417 p99=16008459 mean_open=16728718
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=28893334 p99=34117833 mean_open=13876953
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=35563542 p99=41170834 mean_open=13046031
+round=5 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8301042 p99=8869833 mean_open=11773062
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=20059000 p99=23119209 mean_open=12288354
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=29623208 p99=34260834 mean_open=12207229
+round=6 side=candidate
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=8441125 p99=9394625 mean_open=11922093
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=19640833 p99=23017000 mean_open=12212447
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=27476833 p99=32425500 mean_open=12122885
+round=6 side=base
+    execution_scale_test.go:114: reopen agents=32 shared=32 p50=16014208 p99=20653917 mean_open=18043432
+    execution_scale_test.go:114: reopen agents=32 shared=16 p50=30136125 p99=36109958 mean_open=14953130
+    execution_scale_test.go:114: reopen agents=32 shared=0 p50=36779500 p99=41382291 mean_open=13409849

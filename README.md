@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
-[Shared investigations (Chinese)](docs/proposals/023-shared-investigation.md) · Reuse verified evidence within a pinned authority set while evaluating each question independently. [A2A and batch measurements](docs/reports/2026-12-28-shared-investigation.md)
+[Shared investigations (Chinese)](docs/proposals/023-shared-investigation.md) · Reuse verified evidence within a pinned authority set while evaluating each question independently. [A2A and batch measurements](docs/reports/2026-12-28-shared-investigation.md) · [Adaptive execution measurements](docs/reports/2026-12-28-adaptive-execution.md)
 
 [Semantic buffer pool and adaptive reads (Chinese)](docs/proposals/022-semantic-buffer-pool.md) · Share verified pages within a Workplace and probe a batch at one generation. [Concurrent measurements](docs/reports/2026-12-28-semantic-buffer.md)
 
