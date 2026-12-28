@@ -31,6 +31,10 @@ func (c *savedColumn) restore(ctx context.Context, a evidence.Reader) (*radix, e
 		if tag == "" {
 			return nil, nil
 		}
+		tag, _, err := sizedLink(tag)
+		if err != nil {
+			return nil, err
+		}
 		r := new(radix)
 		if tag == ":" || strings.HasPrefix(tag, "+") {
 			if d == 256 || (d%directoryBits == 0) != (tag != ":") {

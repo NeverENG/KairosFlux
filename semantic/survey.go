@@ -12,6 +12,7 @@ import (
 // Survey retains only the current snapshot and its token statistics.
 // Use one sequential owner per investigation. Returned catalogs are detached.
 type Survey struct {
+	lazy        bool
 	owner       evidence.Reader
 	model       Model
 	domain      string
@@ -54,6 +55,7 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 		token    string
 	}
 	var touched map[termEdit]struct{}
+	var seeded map[string]bool
 	update := func(snapshot *evidence.Snapshot, pin evidence.Ref, remove bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -72,6 +74,12 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 		if touched != nil {
 			for path, v := range attrs {
 				if v.Token != "" {
+					if seeded != nil && !seeded[v.Token] {
+						if err := index.seed(ctx, groups, s.domain, v.Token); err != nil {
+							return err
+						}
+						seeded[v.Token] = true
+					}
 					touched[termEdit{Endpoint{family, path}, v.Token}] = struct{}{}
 				}
 			}
@@ -110,6 +118,9 @@ func (s *Survey) Advance(ctx context.Context, next *evidence.Snapshot) (Catalog,
 		}
 	} else {
 		touched = map[termEdit]struct{}{}
+		if s.lazy {
+			seeded = map[string]bool{}
+		}
 		for _, change := range delta.Changes {
 			if change.Before.PayloadHash == change.After.PayloadHash {
 				continue

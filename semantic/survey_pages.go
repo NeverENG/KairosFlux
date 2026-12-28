@@ -69,6 +69,10 @@ func WalkSurvey(ctx context.Context, a evidence.Reader, id, snapshot string, edg
 			if tag == "" || tag == ":" {
 				continue
 			}
+			tag, _, err := sizedLink(tag)
+			if err != nil {
+				return err
+			}
 			if tag[0] == '+' {
 				if err := directory(tag[1:], depth+directoryBits); err != nil {
 					return err

@@ -35,6 +35,8 @@ type savedFamily struct {
 }
 
 type savedColumn struct {
+	Distinct      int `json:",omitempty"`
+	Usable        int `json:",omitempty"`
 	Kinds, Tokens map[string]int
 	Directory     string   `json:",omitempty"`
 	Pages         []string `json:",omitempty"`
@@ -51,7 +53,10 @@ func (s *Survey) Save(ctx context.Context, a evidence.Archive) (string, error) {
 		for _, g := range s.groups {
 			g.sealed = ""
 			for _, c := range g.columns {
-				c.tree, c.before = nil, nil
+				if err := c.hydrate(ctx, c.tree, 0, [32]byte{}, nil, false); err != nil {
+					return "", err
+				}
+				c.reader, c.tree, c.before = nil, nil, nil
 			}
 		}
 	}
@@ -166,16 +171,14 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 		}
 		g := &familyStats{sealed: block, rows: f.Rows, columns: map[string]*column{}}
 		for path, col := range f.Columns {
-			tree, err := col.restore(ctx, a)
+			c, err := col.open(ctx, a, path, f.Rows)
 			if err != nil {
 				return nil, Catalog{}, err
 			}
-			present := total(col.Kinds, f.Rows)
-			usable := total(col.Tokens, present)
-			if !valid(path) || present < 1 || usable < 0 {
-				return nil, Catalog{}, evidence.ErrEvidence
+			if c.reader != nil {
+				s.lazy = true
 			}
-			g.columns[path] = &column{field: Field{Path: path, Kinds: col.Kinds, Present: present, Usable: usable}, counts: col.Tokens, tree: tree}
+			g.columns[path] = c
 		}
 		s.groups[f.Family] = g
 	}
@@ -186,7 +189,7 @@ func (m Model) RestoreSurvey(ctx context.Context, a evidence.Reader, id string, 
 			return nil, Catalog{}, evidence.ErrEvidence
 		}
 		left, right := from.columns[r.From.Path], to.columns[r.To.Path]
-		if left == nil || right == nil || v == (overlap{}) || v.Distinct < 0 || v.Hits < v.Distinct || v.Collisions < 0 || v.Hits > left.field.Usable-v.Collisions || v.Distinct > len(right.counts) {
+		if left == nil || right == nil || v == (overlap{}) || v.Distinct < 0 || v.Hits < v.Distinct || v.Collisions < 0 || v.Hits > left.field.Usable-v.Collisions || v.Distinct > right.distinct() {
 			return nil, Catalog{}, evidence.ErrEvidence
 		}
 		s.index.scores[r] = v

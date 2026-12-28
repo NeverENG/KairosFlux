@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/internal/immutable"
@@ -16,6 +17,7 @@ import (
 const directoryBits = 6
 
 type radix struct {
+	cold     bool
 	id       string
 	children [2]*radix
 	keys     []string
@@ -25,6 +27,13 @@ type radix struct {
 func bit(h [32]byte, d int) int { return int(h[d/8]>>(7-d%8)) & 1 }
 
 func (c *column) setCount(k string, n int) {
+	if c.reader != nil {
+		if n == 0 && c.counts[k] != 0 {
+			c.field.Distinct--
+		} else if n != 0 && c.counts[k] == 0 {
+			c.field.Distinct++
+		}
+	}
 	if c.tree != nil {
 		if c.before == nil {
 			c.before = map[string]int{}
@@ -134,7 +143,7 @@ func (w *pageWriter) encode(r *radix, depth int, out *[]string) error {
 		*out = append(*out, "")
 		return nil
 	}
-	if r.size <= pageCapacity {
+	if r.cold || r.size <= pageCapacity {
 		if r.id == "" {
 			counts := make(map[string]int, r.size)
 			for _, k := range r.keys {
@@ -144,7 +153,11 @@ func (w *pageWriter) encode(r *radix, depth int, out *[]string) error {
 				return err
 			}
 		}
-		*out = append(*out, r.id)
+		tag := r.id
+		if r.size > pageCapacity {
+			tag = "+" + tag
+		}
+		*out = append(*out, strconv.Itoa(r.size)+"@"+tag)
 		return nil
 	}
 	if depth >= 256 {
@@ -170,7 +183,7 @@ func (w *pageWriter) encode(r *radix, depth int, out *[]string) error {
 				return err
 			}
 		}
-		*out = append(*out, "+"+r.id)
+		*out = append(*out, strconv.Itoa(r.size)+"@+"+r.id)
 		return nil
 	}
 	return w.fork(r, depth, out)
@@ -187,7 +200,13 @@ func (w *pageWriter) fork(r *radix, depth int, out *[]string) error {
 
 func (c *column) persist(ctx context.Context, a evidence.Archive) (savedColumn, error) {
 	col := savedColumn{Kinds: c.field.Kinds}
-	if len(c.counts) <= pageCapacity {
+	if c.distinct() <= pageCapacity {
+		if c.reader != nil {
+			if err := c.hydrate(ctx, c.tree, 0, [32]byte{}, nil, false); err != nil {
+				return savedColumn{}, err
+			}
+			c.reader = nil
+		}
 		c.tree, c.before = nil, nil
 		col.Tokens = c.counts
 		return col, nil
@@ -213,7 +232,14 @@ func (c *column) persist(ctx context.Context, a evidence.Archive) (savedColumn, 
 			} else if n == 0 {
 				delta = -1
 			}
-			c.tree.edit(k, sha256.Sum256([]byte(k)), 0, delta)
+			h := sha256.Sum256([]byte(k))
+			if delta < 0 && c.reader != nil {
+				if err := c.hydrate(ctx, c.tree, 0, [32]byte{}, &h, true); err != nil {
+					return savedColumn{}, err
+				}
+			}
+			c.tree.edit(k, h, 0, delta)
+			delete(c.before, k)
 		}
 	}
 	c.before = nil
@@ -224,9 +250,20 @@ func (c *column) persist(ctx context.Context, a evidence.Archive) (savedColumn, 
 		err = w.flush()
 	}
 	if err != nil {
-		c.tree = nil
+		c.tree.discardWrites()
 		return savedColumn{}, err
 	}
 	col.Directory = c.tree.id
+	col.Distinct, col.Usable = c.distinct(), c.field.Usable
 	return col, nil
+}
+
+func (r *radix) discardWrites() {
+	if r == nil || r.cold {
+		return
+	}
+	r.id = ""
+	for _, child := range r.children {
+		child.discardWrites()
+	}
 }

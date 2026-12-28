@@ -28,6 +28,8 @@ type Catalog struct {
 }
 
 type column struct {
+	reader evidence.Reader
+	limit  int
 	field  Field
 	counts map[string]int
 	tree   *radix
@@ -74,7 +76,7 @@ func summarize(ctx context.Context, s *evidence.Snapshot, domain string, minDist
 			c := g.columns[path]
 			field := c.field
 			field.Kinds = maps.Clone(field.Kinds)
-			field.Distinct = len(c.counts)
+			field.Distinct = c.distinct()
 			field.Identifier = field.Distinct >= minDistinct && field.Distinct == g.rows
 			e.Fields = append(e.Fields, field)
 		}
