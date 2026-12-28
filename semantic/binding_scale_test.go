@@ -90,6 +90,9 @@ func TestBindingFanout(t *testing.T) {
 			if err != nil || len(report.Withdrawn) != 2*objects*(side) {
 				t.Fatal(err, len(report.Withdrawn))
 			}
+			if report.Rechecked != 2*objects {
+				t.Fatalf("wave %d rechecked %d aliases, want %d", i, report.Rechecked, 2*objects)
+			}
 			checked += report.Rechecked
 			ran += len(report.Dependencies.Steps)
 			for alias := range queries {
