@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 
 	"github.com/ChronoBrew/KairosFlux/internal/maintenance"
@@ -15,7 +16,18 @@ func (s *TemporalStore) ArchiveMaintenance(_ maintenance.Access, scope string) *
 		return nil
 	}
 	gate, _ := s.archiveGates.LoadOrStore(scope, new(maintenance.Scope))
+	prefix := scope + "kf:maintenance:v1:"
 	return &maintenance.Port{
+		Load: func(name string) ([]byte, error) {
+			data, err := k.storage.Get([]byte(prefix + name))
+			if errors.Is(err, storage.ErrKeyNotFound) {
+				return nil, nil
+			}
+			return data, err
+		},
+		Save: func(name string, data []byte) error {
+			return k.Write(Command{Type: CommandPut, Key: []byte(prefix + name), Value: data})
+		},
 		Scope:  gate.(*maintenance.Scope),
 		Scan:   k.ScanRawEach,
 		Merges: k.storage.Compactions(),

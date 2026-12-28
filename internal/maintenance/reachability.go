@@ -4,8 +4,9 @@ package maintenance
 // crosses a block only when its incoming count crosses zero. The owner must
 // discard the index on any failed traversal, before attempting retirement.
 type Reachability struct {
-	blocks map[string]block
-	zero   map[string]int
+	changed map[string]struct{}
+	blocks  map[string]block
+	zero    map[string]int
 }
 type block struct{ size, refs int }
 
@@ -27,6 +28,9 @@ func (g *Reachability) Edge(key string, delta int) (bool, error) {
 	}
 	b.refs += delta
 	g.blocks[key] = b
+	if g.changed != nil {
+		g.changed[key] = struct{}{}
+	}
 	if b.refs == 0 {
 		g.candidate(key, b.size)
 		return true, nil
@@ -48,6 +52,7 @@ func (g *Reachability) Commit() {
 		delete(g.blocks, key)
 	}
 	g.zero = nil
+	g.changed = make(map[string]struct{})
 }
 func (g *Reachability) candidate(key string, size int) {
 	if g.zero == nil {

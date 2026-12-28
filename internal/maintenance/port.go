@@ -4,6 +4,7 @@ package maintenance
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/ChronoBrew/KairosFlux/evolution"
 )
@@ -14,8 +15,10 @@ type Provider interface{ ArchiveMaintenance(Access, string) *Port }
 // Scope is shared by all handles of one archive. Readers only need to
 // exclude physical retirement, not inventory or reference propagation.
 type Scope struct {
-	Gate, Readers sync.RWMutex
-	Memo          Observer // replaced under Gate.Lock
+	Gate, Readers        sync.RWMutex
+	Maintenance, Journal sync.Mutex
+	Epoch                atomic.Uint64
+	Memo                 Observer // replaced under Gate.Lock
 }
 
 // Observer only receives committed metadata or an ambiguous write error.
@@ -25,6 +28,7 @@ type Observer interface {
 }
 
 func (s *Scope) Record(key string, seq uint64, size int, err error) {
+	s.Epoch.Add(1)
 	if s.Memo != nil {
 		s.Memo.Record(key, seq, size, err)
 	}
@@ -32,6 +36,8 @@ func (s *Scope) Record(key string, seq uint64, size int, err error) {
 
 type Port struct {
 	*Scope
+	Load   func(string) ([]byte, error)
+	Save   func(string, []byte) error
 	Scan   func([]byte, []byte, func([]byte, []byte) bool) error
 	Retire func(key, digest string) error
 	Merges evolution.PublicationSource
