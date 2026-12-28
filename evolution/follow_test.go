@@ -3,11 +3,12 @@ package evolution_test
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	kf "github.com/ChronoBrew/KairosFlux"
 	"github.com/ChronoBrew/KairosFlux/evidence"
 	"github.com/ChronoBrew/KairosFlux/evolution"
-	"testing"
-	"time"
 )
 
 func TestOrderedCatchup(t *testing.T) {

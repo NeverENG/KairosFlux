@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/ChronoBrew/KairosFlux/evidence"
+	"github.com/ChronoBrew/KairosFlux/internal/immutable"
+	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 )
 
 // Input authorizes one version stream within a named, partial evidence cut.
@@ -15,6 +17,26 @@ import (
 type Input struct {
 	Source, Key string
 	Store       Source
+}
+
+// Keep only the verified pin across subsequent reader calls. Adapters
+// may reuse the buffer returned by CurrentVersion.
+func (in Input) head(previous evidence.Ref) (evidence.Ref, error) {
+	v, found, err := in.Store.CurrentVersion(in.Key)
+	if err != nil {
+		return evidence.Ref{}, err
+	}
+	if !found && previous.Seq == 0 {
+		return evidence.Ref{}, nil
+	}
+	if !found || v.LogicalKey != in.Key || v.Seq == 0 || v.Seq < previous.Seq {
+		return evidence.Ref{}, evidence.ErrEvidence
+	}
+	pin := evidence.Pin(in.Key, v.Seq, v.Payload)
+	if pin.PayloadHash != v.PersistedHash || pin.Seq == previous.Seq && pin.PayloadHash != previous.PayloadHash {
+		return evidence.Ref{}, evidence.ErrEvidence
+	}
+	return pin, nil
 }
 
 // Follow validates the starting pins, then offers the starting snapshot and
@@ -34,25 +56,17 @@ func Follow(ctx context.Context, start *evidence.Snapshot, archive evidence.Arch
 		}
 		id := [2]string{in.Source, in.Key}
 		view, ok := views[in.Source]
-		if !ok || view.Complete() || in.Store == nil || in.Key == "" || seen[id] {
+		if !ok || view.Complete() || in.Store == nil || in.Key == "" || !utf8.ValidString(in.Key) || seen[id] {
 			return evidence.ErrInvalid
 		}
 		seen[id] = true
 		keys[i] = Key{Store: in.Store, Name: in.Key}
 		if pin, ok := view.Lookup(in.Key); ok {
-			v, found, err := in.Store.GetVersion(in.Key, pin.Seq)
-			if err != nil {
+			if _, err := immutable.ReadView(in.Store, in.Key, pin.Seq, pin.PayloadHash); err != nil {
 				return err
 			}
-			if !found || v.LogicalKey != in.Key || v.Seq != pin.Seq || v.PayloadHash() != pin.PayloadHash || v.PersistedHash != pin.PayloadHash {
-				return evidence.ErrEvidence
-			}
-			head, found, err := in.Store.CurrentVersion(in.Key)
-			if err != nil {
+			if _, err := in.head(pin); err != nil {
 				return err
-			}
-			if !found || head.Seq < pin.Seq {
-				return evidence.ErrEvidence
 			}
 		}
 	}
@@ -62,33 +76,27 @@ func Follow(ctx context.Context, start *evidence.Snapshot, archive evidence.Arch
 	current := start
 	return Observe(ctx, keys, func(ctx context.Context, i int) error {
 		in := inputs[i]
-		head, ok, err := in.Store.CurrentVersion(in.Key)
+		pin, _ := current.Sources()[in.Source].Lookup(in.Key)
+		head, err := in.head(pin)
 		if err != nil {
 			return err
-		}
-		pin, _ := current.Sources()[in.Source].Lookup(in.Key)
-		if !ok && pin.Seq == 0 {
-			return nil
-		}
-		if !ok || head.LogicalKey != in.Key || head.Seq == 0 || head.Seq < pin.Seq || head.PersistedHash != head.PayloadHash() || head.Seq == pin.Seq && pin.PayloadHash != head.PersistedHash {
-			return evidence.ErrEvidence
 		}
 		for pin.Seq < head.Seq {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			seq := pin.Seq + 1
-			v := head
+			pin = head
 			if seq != head.Seq {
-				v, ok, err = in.Store.GetVersion(in.Key, seq)
+				v, ok, err := in.Store.GetVersion(in.Key, seq)
 				if err != nil {
 					return err
 				}
-				if !ok || v.LogicalKey != in.Key || v.Seq != seq || v.PersistedHash != v.PayloadHash() {
+				pin = evidence.Pin(in.Key, seq, v.Payload)
+				if !ok || v.LogicalKey != in.Key || v.Seq != seq || v.PersistedHash != pin.PayloadHash {
 					return fmt.Errorf("%w: %s version %d", evidence.ErrEvidence, in.Source, seq)
 				}
 			}
-			pin = evidence.Pin(in.Key, seq, v.Payload)
 			next, err := advance(ctx, current, archive, in, pin)
 			if err != nil {
 				return err
