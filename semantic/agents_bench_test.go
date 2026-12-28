@@ -65,6 +65,10 @@ func TestAgentPoolScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("terms=%d root=%s", n, id)
+	if os.Getenv("KF_INVESTIGATION") == "1" {
+		runInvestigations(t, db, id, endpoint, n)
+		return
+	}
 	for _, agents := range []int{1, 8, 32} {
 		modes := []string{"hot", "mixed", "random", "batch"}
 		if os.Getenv("KF_SERIAL_CONTROL") == "1" {
