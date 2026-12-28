@@ -18,7 +18,8 @@ for side in base candidate; do
   git archive -o "$work/source.tar" "${!side}"
   tar -xf "$work/source.tar" -C "$work/$side"
 done
-cp "$work/candidate/semantic/agents_bench_test.go" "$work/base/semantic/"
+export KF_INVESTIGATION=0
+cp "$work/candidate/semantic/"{agents_bench,investigation_scale}_test.go "$work/base/semantic/"
 cat >"$work/base/semantic/probe_test.go" <<'GO'
 package semantic
 import("fmt";kf "github.com/ChronoBrew/KairosFlux")
