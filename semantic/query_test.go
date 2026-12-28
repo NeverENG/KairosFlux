@@ -3,7 +3,10 @@ package semantic
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
+
+	"github.com/ChronoBrew/KairosFlux/internal/pagepool"
 )
 
 func TestLowReuseRecovery(t *testing.T) {
@@ -50,5 +53,56 @@ func TestColdBatchIsolation(t *testing.T) {
 	out[0] = 0
 	if leader.result[0] != 42 {
 		t.Fatal("borrowed result")
+	}
+}
+
+func TestBatchReturnsToReuse(t *testing.T) {
+	a := &pooledArchive{pageArchive{}, pagepool.Handle{Pool: pagepool.New(1 << 20)}}
+	const n = 512
+	c := column{counts: make(map[string]int, n), field: Field{Usable: n, Kinds: map[string]int{"string": n}}}
+	for i := range n {
+		c.counts[strconv.Itoa(i)] = 1
+	}
+	col, err := c.persist(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := col.open(t.Context(), a, "value", n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := newProbe(a)
+	q.family = new(queryFamily)
+	read := func(offset int) {
+		var terms [blockWidth]string
+		for i := range terms {
+			terms[i] = strconv.Itoa(offset + i)
+		}
+		got, err := q.counts(t.Context(), opened, terms[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range got {
+			if v != 1 {
+				t.Fatal(got)
+			}
+		}
+	}
+	for i := range 24 {
+		read(i * blockWidth)
+	}
+	if q.family.misses.Load() < 8 {
+		t.Fatal("random batches stayed on the reuse path")
+	}
+	for range 18 {
+		read(300)
+	}
+	if q.family.misses.Load() != 0 {
+		t.Fatal("reuse did not recover")
+	}
+	before := a.h.Pool.Stats()
+	read(300)
+	if a.h.Pool.Stats() != before {
+		t.Fatal("a hot batch still consulted the page pool")
 	}
 }
