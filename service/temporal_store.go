@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/internal/temporal"
 	"github.com/ChronoBrew/KairosFlux/proto"
 	"github.com/ChronoBrew/KairosFlux/storage"
@@ -66,7 +67,8 @@ func collectRaw(store TemporalRawStore, start, end []byte) ([]proto.ScanEntry, e
 // 保证——见 temporal 包文档），GET_AS_OF/LIST_VERSIONS 走 ScanRaw 重放版本
 // 集合，ReplayFingerprint 做全量重放对账。
 type TemporalStore struct {
-	store TemporalRawStore
+	publications evolution.Hub
+	store        TemporalRawStore
 
 	// seqLocks 按逻辑键分别加锁，保护"读当前 seq → 写版本键 → 写指针键"这段
 	// 临界区不被同一逻辑键的并发写打断（跨逻辑键之间不互相阻塞）。
@@ -223,6 +225,7 @@ func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, 
 	}
 
 	s.seqCache.Store(logical, seq)
+	s.publications.Published(logical)
 	return nil
 }
 
@@ -434,4 +437,9 @@ func (s *TemporalStore) ListWrites(prefix string, tFromNanos, tToNanos int64, so
 type ListWritesCursor struct {
 	LogicalKey string
 	Seq        uint64
+}
+
+// WatchVersion observes committed standalone heads, including conditional writes.
+func (s *TemporalStore) WatchVersion(key string, signal *evolution.Signal) func() {
+	return s.publications.WatchVersion(key, signal)
 }

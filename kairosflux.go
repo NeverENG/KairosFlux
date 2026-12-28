@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/ChronoBrew/KairosFlux/config"
+	"github.com/ChronoBrew/KairosFlux/evolution"
 	"github.com/ChronoBrew/KairosFlux/internal/aiplane"
 	"github.com/ChronoBrew/KairosFlux/internal/immutable"
 	"github.com/ChronoBrew/KairosFlux/internal/taskplane"
@@ -289,7 +290,7 @@ func (e *Engine) attachNetworkShell(opts Options) error {
 	filter := ingesthook.NewFilter(0)
 	router := service.NewRouter(e.kv)
 	router.SetPreHandle(filter.Handle)
-	routerV2 := service.NewRouterV2(e.kv, filter, opts.WindowSafetyValveN)
+	routerV2 := service.NewRouterV2WithTemporal(e.kv, e.temporal, filter, opts.WindowSafetyValveN)
 
 	// 内存护栏启动自检 + 装配（与 service/node.go 同构）：max_rss_mb>0 时
 	// v1/v2 Router 共享同一个护栏实例，超限拒写（v1 overloaded / v2
@@ -545,4 +546,9 @@ func (e *Engine) LookupTerms(ctx context.Context, revision string, terms ...stri
 // TrackTerms retains a caller-owned prefix for repeated queries.
 func (e *Engine) TrackTerms(revision string, terms ...string) *storage.TermCursor {
 	return e.kv.TrackTerms(revision, terms...)
+}
+
+// WatchVersion implements evolution.Source for local and v2 versioned writes.
+func (e *Engine) WatchVersion(key string, signal *evolution.Signal) func() {
+	return e.temporal.WatchVersion(key, signal)
 }

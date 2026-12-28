@@ -71,10 +71,14 @@ const DefaultV2WindowSafetyValveN = 1000
 // 调用点（cmd/kairosflux-server）与现有测试调用点都传入 *KVServer，*KVServer 已实现
 // ScanRaw（见 service/fsm.go），故这一收紧不需要改动任何既有调用点。
 func NewRouterV2(store TemporalRawStore, filter *ingesthook.Filter, windowSafetyValveN uint32) *RouterV2 {
+	return NewRouterV2WithTemporal(store, NewTemporalStore(store), filter, windowSafetyValveN)
+}
+
+// NewRouterV2WithTemporal shares the engine writer, key locks and publication signals.
+func NewRouterV2WithTemporal(store TemporalRawStore, ts *TemporalStore, filter *ingesthook.Filter, windowSafetyValveN uint32) *RouterV2 {
 	if windowSafetyValveN == 0 {
 		windowSafetyValveN = DefaultV2WindowSafetyValveN
 	}
-	ts := NewTemporalStore(store)
 	return &RouterV2{
 		store:              store,
 		temporal:           ts,
