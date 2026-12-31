@@ -2,9 +2,17 @@
 
 [简体中文](README.zh-CN.md) · [English documentation](docs/en/README.md)
 
-**DB for AI · Trace what an agent believed, then test it against new data.**
+**An AI-native database for evolving data and high-frequency experimentation.**
 
-KairosFlux is a versioned database written in Go. It stores source records, the relationships inferred from them, and the evidence behind each revision. An agent can revisit a past decision, test competing hypotheses on branches of the same snapshot, and identify the exact record that overturned a claim.
+KairosFlux gives AI agents a versioned workspace for structured records and unstructured text. Data can change continuously while each experiment runs against a fixed snapshot. Agents can fork a branch, change the schema or rules, and see exactly which conclusions change and why.
+
+| Native capability | What it enables |
+| --- | --- |
+| **Dynamic schemas** | Infer candidate features from text, nested JSON and arrays. Discover relationships across sources as their structure evolves. |
+| **Branching and revision** | Fork competing experiments from one snapshot. Revise each branch independently, compare results record by record, and preview merge conflicts before publishing. |
+| **Continuous verification** | Seek counterexamples, test claims on held-out data, and replay earlier hypotheses as new evidence arrives. Trace each revision back to its source records. |
+
+The Go engine keeps the original evidence and the history of each interpretation. Agents can explore freely without changing the baseline.
 
 [Go integration test](workplace/auto_explore_test.go) · [Branch guide (中文)](docs/branch-exploration.zh-CN.md) · [Merge review (中文)](docs/branch-audit.zh-CN.md) · [Replay studies (中文)](docs/reports/2026-12-29-context.md)
 
