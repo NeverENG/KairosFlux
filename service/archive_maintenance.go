@@ -63,7 +63,7 @@ func (s *TemporalStore) retireImmutable(k *KVServer, key, digest string) error {
 		storage.WALRecord{Op: storage.WALOpDelete, Key: []byte(temporal.CurrentStorageKey(key))},
 		storage.WALRecord{Op: storage.WALOpDelete, Key: []byte(temporal.VersionStorageKey(key, 1))}, k.publishRecord)
 	k.cpMu.RUnlock()
-	s.seqCache.Delete(key)
+	lock.last = 0
 	if err == nil {
 		k.maybeCheckpoint(2)
 	}

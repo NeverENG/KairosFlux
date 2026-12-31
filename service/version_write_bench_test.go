@@ -35,11 +35,14 @@ func BenchmarkVersionCommands(b *testing.B) {
 			sink := new(versionSink)
 			ts := NewTemporalStore(sink)
 			const key = "profile/0500001"
+			state := ts.lockFor(key)
+			state.Lock()
+			defer state.Unlock()
 			var seq uint64
 			b.ReportAllocs()
 			for b.Loop() {
 				seq++
-				if err := ts.writeLocked(key, seq, body, int64(seq), "fixture", 1); err != nil {
+				if err := ts.writeLocked(state, key, seq, body, int64(seq), "fixture", 1); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -149,5 +152,22 @@ func BenchmarkProjectedWrite(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// Include key lookup, sequence allocation and locking, excluding disk sync.
+func (*versionSink) Get([]byte) ([]byte, error) { return nil, storage.ErrKeyNotFound }
+
+func BenchmarkTemporalAppend(b *testing.B) {
+	ts := NewTemporalStore(new(versionSink))
+	body := bytes.Repeat([]byte("x"), 256)
+	var n uint64
+	b.ReportAllocs()
+	for b.Loop() {
+		n++
+		seq, err := ts.PutVersioned("sample/1", body, int64(n), "fixture", 1)
+		if err != nil || seq != n {
+			b.Fatal(seq, err)
+		}
 	}
 }

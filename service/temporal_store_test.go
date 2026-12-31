@@ -179,7 +179,7 @@ func TestTemporalStore_ReplayFingerprintNoMismatchAfterNormalWrites(t *testing.T
 // TestTemporalStore_ConcurrentPutVersionedSameLogicalKeyAssignsDistinctSeq
 // 用多个 goroutine 并发对同一个逻辑键调用 PutVersioned，验证 seq 分配的
 // per-key 锁不会产生重复/丢失的 seq（每个 seq 恰好被分配一次，1..N 全覆盖），
-// 且 :current 指针最终确实落在真正最新的那个 seq 上——这是 nextSeq/seqCache
+// 且 :current 指针最终确实落在真正最新的那个 seq 上——这是 nextSeq/sequenceState
 // 那段临界区设计要保证的东西，光靠单线程测试看不出问题，必须 -race 下跑。
 func TestTemporalStore_ConcurrentPutVersionedSameLogicalKeyAssignsDistinctSeq(t *testing.T) {
 	kv := setupTemporalTest(t)
@@ -772,7 +772,7 @@ func TestTemporalStoreRejectsUnsafeHead(t *testing.T) {
 		})
 	}
 	ts := NewTemporalStore(kv)
-	ts.seqCache.Store("cached", uint64(math.MaxUint64))
+	ts.lockFor("cached").last = math.MaxUint64
 	if _, err := ts.PutVersioned("cached", nil, 1, "", 0); err == nil {
 		t.Fatal("cached sequence wrapped")
 	}

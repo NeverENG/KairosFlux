@@ -71,21 +71,17 @@ type TemporalStore struct {
 	publications evolution.Hub
 	store        TemporalRawStore
 
-	// seqLocks 按逻辑键分别加锁，保护"读当前 seq → 写版本键 → 写指针键"这段
-	// 临界区不被同一逻辑键的并发写打断（跨逻辑键之间不互相阻塞）。
-	seqLocks sync.Map // logical string -> *sync.Mutex
+	// One entry per logical key. Never detach the lock while a writer may be waiting.
+	seqLocks sync.Map // logical string -> *sequenceState
+}
 
-	// seqCache 记录每个逻辑键进程内已知的最新 seq，命中时免去"写前先读
-	// :current"这一步。这不只是优化：Raft 模式下 Write() 在日志提交后返回，
-	// 而 storage.Put 是在 KVServer.Run 的 apply 循环里异步落地的（见
-	// service/fsm.go Apply），提交与落盘之间存在窗口——若每次都靠读回
-	// :current 算下一个 seq，这个窗口期内的并发写会读到同一个旧 seq、
-	// 相互覆盖同一个版本键。进程内维护的单调计数器不依赖那次异步落盘，
-	// 从而在单 leader 模型下仍然正确；冷启动（进程重启/leader 切换后第一次
-	// 触碰某个逻辑键）缓存未命中，退回读 :current——这依赖 Raft 现有的
-	// "已提交的日志在成为可服务的 leader 之前已经 apply 完"这条不变量
-	// （KVServer.WaitUntilReady 等既有机制维持），不是本次改动新引入的假设。
-	seqCache sync.Map // logical string -> uint64
+// Keep the last acknowledged sequence under the same lock as allocation.
+// Zero requires a pointer read on cold start or after archive retirement.
+// Raft writes may be acknowledged before local apply, so successful writers
+// must advance this value before unlocking.
+type sequenceState struct {
+	sync.Mutex
+	last uint64
 }
 
 // NewTemporalStore 构造一个 TemporalStore。
@@ -93,12 +89,12 @@ func NewTemporalStore(store TemporalRawStore) *TemporalStore {
 	return &TemporalStore{store: store}
 }
 
-func (s *TemporalStore) lockFor(logical string) *sync.Mutex {
+func (s *TemporalStore) lockFor(logical string) *sequenceState {
 	if v, ok := s.seqLocks.Load(logical); ok {
-		return v.(*sync.Mutex)
+		return v.(*sequenceState)
 	}
-	v, _ := s.seqLocks.LoadOrStore(logical, &sync.Mutex{})
-	return v.(*sync.Mutex)
+	v, _ := s.seqLocks.LoadOrStore(logical, &sequenceState{})
+	return v.(*sequenceState)
 }
 
 var (
@@ -123,11 +119,9 @@ func (s *TemporalStore) currentPointer(logical string) (temporal.CurrentValue, e
 }
 
 // nextSeq 返回 logical 的下一个待分配 seq。调用方必须已持有 lockFor(logical)。
-func (s *TemporalStore) nextSeq(logical string) (uint64, error) {
-	var seq uint64
-	if v, ok := s.seqCache.Load(logical); ok {
-		seq = v.(uint64)
-	} else {
+func (s *TemporalStore) nextSeq(logical string, state *sequenceState) (uint64, error) {
+	seq := state.last
+	if seq == 0 {
 		cur, err := s.currentPointer(logical)
 		if err != nil {
 			return 0, err
@@ -157,11 +151,11 @@ func (s *TemporalStore) PutVersioned(logical string, payload []byte, writeNanos 
 	lock.Lock()
 	defer lock.Unlock()
 
-	seq, err := s.nextSeq(logical)
+	seq, err := s.nextSeq(logical, lock)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.writeLocked(logical, seq, payload, writeNanos, source, schemaVersion); err != nil {
+	if err := s.writeLocked(lock, logical, seq, payload, writeNanos, source, schemaVersion); err != nil {
 		return 0, err
 	}
 	return seq, nil
@@ -179,22 +173,22 @@ func (s *TemporalStore) PutVersionedIf(logical string, expectedSeq uint64, paylo
 	lock.Lock()
 	defer lock.Unlock()
 
-	seq, err := s.nextSeq(logical)
+	seq, err := s.nextSeq(logical, lock)
 	if err != nil {
 		return 0, false, err
 	}
 	if seq-1 != expectedSeq {
 		return 0, false, nil
 	}
-	if err := s.writeLocked(logical, seq, payload, writeNanos, source, schemaVersion); err != nil {
+	if err := s.writeLocked(lock, logical, seq, payload, writeNanos, source, schemaVersion); err != nil {
 		return 0, false, err
 	}
 	return seq, true, nil
 }
 
 // writeLocked 落一个版本：先版本键、后 :current 指针（崩溃安全顺序见
-// temporal 包文档），并更新进程内 seqCache。调用方必须已持有 lockFor(logical)。
-func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, writeNanos int64, source string, schemaVersion uint32) error {
+// temporal 包文档），并更新该键的版本序号。调用方必须已持有 lockFor(logical)。
+func (s *TemporalStore) writeLocked(state *sequenceState, logical string, seq uint64, payload []byte, writeNanos int64, source string, schemaVersion uint32) error {
 	v := temporal.Version{
 		LogicalKey:    logical,
 		Seq:           seq,
@@ -225,7 +219,7 @@ func (s *TemporalStore) writeLocked(logical string, seq uint64, payload []byte, 
 		}
 	}
 
-	s.seqCache.Store(logical, seq)
+	state.last = seq
 	s.publications.Published(logical)
 	return nil
 }

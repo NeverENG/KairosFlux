@@ -19,9 +19,6 @@ import (
 func BenchmarkStandaloneHotWrite(b *testing.B) {
 	for _, n := range []int{1, 8, 32, 128} {
 		b.Run(fmt.Sprintf("writers=%d", n), func(b *testing.B) {
-			if limit := checkpointInterval(); limit > 0 && int64(b.N) >= limit {
-				b.Skip("use -benchtime=512x")
-			}
 			dir := b.TempDir()
 			cfg := config.New(config.WithMode(config.ModeStandalone), config.WithWALPath(filepath.Join(dir, "wal.log")), config.WithSSTablePath(dir))
 			var mu sync.Mutex
@@ -38,6 +35,9 @@ func BenchmarkStandaloneHotWrite(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer kv.Close()
+			if limit := kv.checkpointEvery; limit > 0 && int64(b.N) >= limit {
+				b.Skip("use -benchtime=512x")
+			}
 			key := []byte("profile/hot")
 			durations := make([]time.Duration, b.N)
 			start := make(chan struct{})

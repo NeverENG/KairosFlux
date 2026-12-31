@@ -193,3 +193,34 @@ func TestCheckpointEmptyValueAndDeletion(t *testing.T) {
 		check(stage)
 	}
 }
+
+func TestCheckpointPerInstance(t *testing.T) {
+	var compactSize int64
+	for _, size := range []int{4, 64} {
+		dir := t.TempDir()
+		cfg := config.New(config.WithMode(config.ModeStandalone), config.WithMaxMemTableSize(size), config.WithWALPath(filepath.Join(dir, "wal.log")), config.WithSSTablePath(dir))
+		kv, err := NewKVServerWithConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer kv.Close()
+		cfg.MaxMemTableSize = 1
+		for j := 0; j < 8; j++ {
+			if err := kv.Write(Command{Type: CommandPut, Key: []byte("key"), Value: []byte("value")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stat, err := os.Stat(cfg.WALPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size == 4 {
+			if stat.Size() == 0 {
+				t.Fatal("checkpoint lost live key")
+			}
+			compactSize = stat.Size()
+		} else if stat.Size() != 8*compactSize {
+			t.Fatalf("WAL bytes %d, expected eight records of %d bytes", stat.Size(), compactSize)
+		}
+	}
+}

@@ -48,9 +48,11 @@ type KVServer struct {
 	// 两步一起罩住（写之间仍并发，不影响 group commit）；checkpoint 用 Lock 独占，
 	// 待所有写静默后 active+dirty 快照才必然一致，此时重写 WAL 才不丢"已落 WAL 未进
 	// memtable"的在途写。
-	cpMu       sync.RWMutex
-	writeCount atomic.Int64
-	closing    atomic.Bool
+	checkpointEvery int64
+	singlePeer      bool
+	cpMu            sync.RWMutex
+	writeCount      atomic.Int64
+	closing         atomic.Bool
 }
 
 // NewKVServer 创建 KVServer，按运行模式初始化存储与持久化路径。
@@ -86,7 +88,9 @@ func NewKVServerWithProjection(cfg *config.GlobalConfig, p storage.Projection) (
 	opts.Projection = p
 	opts.NewCollector = func() storage.Collector { return &fold.Stream{} }
 	kv := &KVServer{
-		storage: storage.NewEngine(opts),
+		storage:         storage.NewEngine(opts),
+		checkpointEvery: 2 * int64(opts.MaxMemTableSize),
+		singlePeer:      len(cfg.Peers) == 1,
 	}
 
 	if cfg.Mode == config.ModeStandalone {
@@ -199,17 +203,11 @@ func (k *KVServer) applyRecord(op uint8, key, value []byte) error {
 	return k.storage.Put(key, value)
 }
 
-// checkpointInterval 每累计多少次写触发一次 WAL 自清洁重写。取 2×MaxMemTableSize：
-// 略高于单表 flush 阈值，保证 checkpoint 时通常已有历史数据落 SSTable 可回收，
-// 同时把 WAL 稳态大小约束在未 flush 热数据量级。
-func checkpointInterval() int64 {
-	return int64(2 * config.G.MaxMemTableSize)
-}
-
+// 每个实例按自己的 MemTable 阈值触发 WAL 重写，写路径无需访问全局配置。
 // maybeCheckpoint 累计写达到阈值时触发一次 checkpoint。Add 原子自增保证同一阈值
 // 仅一个 goroutine 命中触发。
 func (k *KVServer) maybeCheckpoint(records int64) {
-	n := checkpointInterval()
+	n := k.checkpointEvery
 	if n <= 0 {
 		return
 	}
@@ -494,7 +492,7 @@ func (k *KVServer) WaitUntilReady() {
 	if k.raft == nil {
 		return // standalone：无选主，端口可立即开放
 	}
-	if len(config.G.Peers) != 1 {
+	if !k.singlePeer {
 		return
 	}
 	slog.Info("single-node: waiting for leader before serving clients")
