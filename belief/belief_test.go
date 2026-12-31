@@ -28,7 +28,7 @@ func (m memory) set(k, value string) { m.PutVersionedIf(k, m[k].Seq, []byte(valu
 
 type fixture struct{ store, orders, receipts memory }
 
-func (f fixture) snapshot(t *testing.T, complete bool) *evidence.Snapshot {
+func (f fixture) snapshot(t testing.TB, complete bool) *evidence.Snapshot {
 	t.Helper()
 	var sources []evidence.Source
 	for name, m := range map[string]memory{"orders": f.orders, "receipts": f.receipts} {

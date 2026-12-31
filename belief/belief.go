@@ -118,7 +118,13 @@ type Belief struct {
 	id       string
 	result   Verification
 	depth    int
-	used     map[string]int
+	// Sorted verdict changes from the direct parent. nil means no delta
+	// available (e.g. a checkpoint reopened without loading its parent).
+	changed []string
+	used    map[string]int
+	// Derived implication index. Rebuilt from verified trials on Open,
+	// and copied with the trials on the first change to a revision.
+	unknown map[string]struct{}
 }
 
 func (b *Belief) ID() string                 { return b.id }
@@ -140,6 +146,14 @@ type Witness struct {
 	Pins          []evidence.Ref
 	Missing       []string
 	Match         *Match
+}
+
+// ReadSourceAt reports whether this trial attempted a direct read at
+// (source, key), including a lookup that found no record. It consults the
+// ledger only. Absent cases and indirect index matches return false.
+// Use Explain for pinned versions and missing addresses.
+func (b *Belief) ReadSourceAt(key, source string) bool {
+	return b != nil && slices.Contains(b.rec.Trials[key].Sources, source)
 }
 
 func (b *Belief) Explain(key string) (Witness, bool) {
@@ -218,12 +232,23 @@ func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hyp
 	if a == nil {
 		return nil, ErrInvalid
 	}
+	b, err := evaluateCut(ctx, s, h, p, policy)
+	if err != nil {
+		return nil, err
+	}
+	b.store = a
+	return b.seal(ctx, Impact{})
+}
+
+// Keep the unsealed result private: previews cannot advance or publish it.
+func evaluateCut(ctx context.Context, s *evidence.Snapshot, h Hypothesis, p Operator, policy Policy) (*Belief, error) {
+	s = pinSnapshot(s)
 	check, idx, err := compile(ctx, s, h, p, policy)
 	if err != nil {
 		return nil, err
 	}
 	h.Parameters = slices.Clone(h.Parameters)
-	b := &Belief{index: idx, used: map[string]int{}, store: a, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
+	b := &Belief{index: idx, used: map[string]int{}, snapshot: s, program: p, check: check, rec: record{Snapshot: s.ID(), Hypothesis: h, Policy: policy, Trials: map[string]trial{}}}
 	graph, err := dependency.Build(ctx, dependency.Input{Snapshot: s})
 	if err != nil {
 		return nil, err
@@ -234,7 +259,7 @@ func Verify(ctx context.Context, a evidence.Archive, s *evidence.Snapshot, h Hyp
 		}
 	}
 	b.index.wire(nil, b.rec.Trials, Impact{})
-	return b.seal(ctx, Impact{})
+	return b, nil
 }
 
 func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) error {
@@ -280,10 +305,21 @@ func (b *Belief) test(ctx context.Context, g *dependency.Graph, key string) erro
 	return nil
 }
 
+// VerdictChange is a case-level correction. An empty Before means the
+// case entered the domain, an empty After means it left. Unknown means
+// the case exists but cannot be decided from the available evidence.
+type VerdictChange struct {
+	Key           string
+	Before, After Verdict
+}
+
 type Impact struct {
 	Before, After             State
 	Checked, Removed, Rebound []string
 	Reused                    int
+	// Changes is ordered by key, including when the overall state is
+	// unchanged. Payload edits preserving the verdict are omitted.
+	Changes []VerdictChange `json:",omitempty"`
 }
 
 // Advance follows a fixed proposition, including when its original support
@@ -292,6 +328,7 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 	if err := ctx.Err(); err != nil {
 		return nil, Impact{}, err
 	}
+	s = pinSnapshot(s)
 	d, err := b.snapshot.Diff(s)
 	if err != nil {
 		return nil, Impact{}, err
@@ -332,6 +369,7 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 	for _, k := range slices.Sorted(maps.Keys(dirty)) {
 		if dirty[k] && !cloned {
 			next.rec.Trials = maps.Clone(b.rec.Trials)
+			next.unknown = maps.Clone(b.unknown)
 			cloned = true
 		}
 		if _, found := population.Lookup(k); !found {
@@ -345,6 +383,11 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 			r.Checked = append(r.Checked, k)
 		} else {
 			r.Rebound = append(r.Rebound, k)
+			continue
+		}
+		before, after := b.rec.Trials[k].Verdict, next.rec.Trials[k].Verdict
+		if before != after {
+			r.Changes = append(r.Changes, VerdictChange{Key: k, Before: before, After: after})
 		}
 	}
 	next.index.wire(b.rec.Trials, next.rec.Trials, r)
@@ -355,4 +398,30 @@ func (b *Belief) Advance(ctx context.Context, s *evidence.Snapshot) (*Belief, Im
 	r.Reused = len(next.rec.Trials) - len(r.Checked)
 	r.After = updated.result.State
 	return updated, r, nil
+}
+
+func (b *Belief) Policy() Policy { return b.rec.Policy }
+
+// Compare compares alternative interpretations on an identical population.
+// Changes from Outside or Unknown are kept distinct from actual refutations.
+func (b *Belief) Compare(other *Belief) (Impact, error) {
+	if b == nil || other == nil || b.SnapshotID() != other.SnapshotID() || b.rec.Hypothesis.Domain != other.rec.Hypothesis.Domain {
+		return Impact{}, ErrInvalid
+	}
+	out := Impact{Before: b.result.State, After: other.result.State}
+	for _, key := range b.snapshot.Sources()[b.rec.Hypothesis.Domain].Keys() {
+		left, right := b.rec.Trials[key].Verdict, other.rec.Trials[key].Verdict
+		if left != right {
+			out.Changes = append(out.Changes, VerdictChange{Key: key, Before: left, After: right})
+		}
+	}
+	return out, nil
+}
+
+func pinSnapshot(s *evidence.Snapshot) *evidence.Snapshot {
+	if s == nil {
+		return nil
+	}
+	pinned := *s
+	return &pinned
 }

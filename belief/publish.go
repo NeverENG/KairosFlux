@@ -1,6 +1,7 @@
 package belief
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -92,36 +93,80 @@ func (b *Belief) Project(alias string) dependency.Projection {
 // Stage prepares a branch edit without advancing its head. Both sides must
 // use the same trusted archive and exactly the same evidence snapshot.
 func (b *Belief) Stage(ctx context.Context, target *branch.Branch, actor, key string) (*branch.Plan, error) {
+	return b.StageWithContext(ctx, target, actor, key, nil)
+}
+
+// StageWithContext keeps optional replay metadata in the same claim as the
+// receipt. Readers must validate metadata against the archived hypothesis.
+func (b *Belief) StageWithContext(ctx context.Context, target *branch.Branch, actor, key string, metadata json.RawMessage) (*branch.Plan, error) {
 	if target == nil || target.Graph().SnapshotID() != b.SnapshotID() {
 		return nil, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(b.Receipt())
+	data, err := b.claimValue(metadata)
 	if err != nil {
 		return nil, err
 	}
 	return target.Edit(ctx, actor, func(v *dependency.View) ([]branch.Edit, error) {
-		if b.result.State != Refuted {
-			v.Keys(b.rec.Hypothesis.Domain)
-			v.Complete(b.rec.Hypothesis.Domain)
-		}
-		trackedIndex := false
-		b.visitProof(func(source, key string) {
-			v.Pin(source, key)
-			if b.result.State != Refuted {
-				v.Complete(source)
-			}
-		}, func(m Match) {
-			if !trackedIndex {
-				v.Keys(m.Source)
-				v.Complete(m.Source)
-				trackedIndex = true
-			}
-		})
+		b.observeProof(v)
 		return []branch.Edit{{Key: key, Value: data}}, ctx.Err()
 	})
+}
+
+func (b *Belief) claimValue(metadata json.RawMessage) ([]byte, error) {
+	return json.Marshal(struct {
+		Receipt
+		Context json.RawMessage `json:",omitempty"`
+	}{b.Receipt(), metadata})
+}
+
+func (b *Belief) observeProof(v *dependency.View) {
+	if b.result.State != Refuted {
+		v.Keys(b.rec.Hypothesis.Domain)
+		v.Complete(b.rec.Hypothesis.Domain)
+	}
+	trackedIndex := false
+	b.visitProof(func(source, key string) {
+		v.Pin(source, key)
+		if b.result.State != Refuted {
+			v.Complete(source)
+		}
+	}, func(m Match) {
+		if !trackedIndex {
+			v.Keys(m.Source)
+			v.Complete(m.Source)
+			trackedIndex = true
+		}
+	})
+}
+
+// CheckPortableClaim rejects additional branch-local premises that a
+// standalone replay on another evidence cut cannot reproduce.
+func (b *Belief) CheckPortableClaim(ctx context.Context, head *branch.Branch, key string, metadata json.RawMessage) error {
+	if b == nil || head == nil || head.Graph() == nil || head.Graph().SnapshotID() != b.SnapshotID() {
+		return ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	claim := head.Claim(key)
+	if claim == nil || claim.Delete {
+		return ErrInvalid
+	}
+	data, err := b.claimValue(metadata)
+	if err != nil {
+		return err
+	}
+	reads, err := head.Graph().Observe(func(v *dependency.View) error { b.observeProof(v); return ctx.Err() })
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(data, claim.Value) || !slices.Equal(reads, claim.Reads) {
+		return branch.ErrConflict
+	}
+	return nil
 }
 
 // FromBranch checks the archived result before trusting any branch claim.

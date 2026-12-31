@@ -24,6 +24,16 @@ func (b *Belief) adjust(key string, t trial, delta int) {
 		counts.Outside += delta
 	case Unknown:
 		counts.Unknown += delta
+		if b.rec.Hypothesis.Operator == implication {
+			if delta > 0 {
+				if b.unknown == nil {
+					b.unknown = make(map[string]struct{})
+				}
+				b.unknown[key] = struct{}{}
+			} else {
+				delete(b.unknown, key)
+			}
+		}
 	}
 }
 
@@ -57,6 +67,7 @@ func (b *Belief) recount(ctx context.Context) error {
 		return ErrInvalid
 	}
 	b.used = map[string]int{}
+	b.unknown = nil
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
