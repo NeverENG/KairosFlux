@@ -72,16 +72,22 @@ func (p *Plan) Apply(ctx context.Context) (*Branch, error) { return p.apply(ctx,
 // ApplyReviewed accepts new combined outputs. It never overrides conflicts.
 func (p *Plan) ApplyReviewed(ctx context.Context) (*Branch, error) { return p.apply(ctx, true) }
 func (p *Plan) apply(ctx context.Context, reviewed bool) (*Branch, error) {
-	if p == nil || p.target == nil {
-		return nil, ErrInvalid
-	}
-	if p.blocked {
-		return nil, ErrConflict
-	}
-	if p.review && !reviewed {
-		return nil, ErrReview
+	if err := p.checkPublication(reviewed); err != nil {
+		return nil, err
 	}
 	return p.target.publish(ctx, p.candidate, p.graph)
+}
+func (p *Plan) checkPublication(reviewed bool) error {
+	if p == nil || p.target == nil {
+		return ErrInvalid
+	}
+	if p.blocked {
+		return ErrConflict
+	}
+	if p.review && !reviewed {
+		return ErrReview
+	}
+	return nil
 }
 
 func copyClaim(c map[string]Claim, k string) *Claim {

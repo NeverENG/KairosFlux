@@ -216,6 +216,15 @@ func (b *Branch) publish(ctx context.Context, c commit, g *dependency.Graph) (*B
 	if b.name == "" {
 		return nil, ErrInvalid
 	}
+	next, err := b.seal(ctx, c, g)
+	if err != nil {
+		return nil, err
+	}
+	return next.move(ctx)
+}
+
+// seal persists the immutable candidate without publishing any name.
+func (b *Branch) seal(ctx context.Context, c commit, g *dependency.Graph) (*Branch, error) {
 	graph, err := g.Save(ctx, b.store)
 	if err != nil {
 		return nil, err
@@ -231,7 +240,7 @@ func (b *Branch) publish(ctx context.Context, c commit, g *dependency.Graph) (*B
 	}
 	next := *b
 	next.id, next.tip, next.graph = id, c, g
-	return next.move(ctx)
+	return &next, nil
 }
 
 func (b *Branch) move(ctx context.Context) (*Branch, error) {
@@ -274,3 +283,6 @@ func BasisSnapshot(payload []byte) (string, error) {
 	}
 	return b.Snapshot, nil
 }
+
+// Snapshot is the immutable evidence shared by forks of this branch.
+func (b *Branch) Snapshot() *evidence.Snapshot { return b.in.Snapshot }

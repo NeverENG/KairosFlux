@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -119,6 +120,9 @@ func TestCombinedOutcomeAndReopen(t *testing.T) {
 	plan.Combined = nil
 	plan.Changes[0].After.Value[0] = 'x'
 	if _, err := plan.Apply(ctx); !errors.Is(err, branch.ErrReview) {
+		t.Fatal(err)
+	}
+	if _, err := a.PublishForks(ctx, []branch.ForkPlan{{Name: "review-bypass", Plan: plan}}, true); !errors.Is(err, branch.ErrReview) {
 		t.Fatal(err)
 	}
 	current, err := branch.Open(ctx, f.db, "main", f.rules...)
@@ -352,5 +356,105 @@ func TestRewireWithEqualAnswer(t *testing.T) {
 	}
 	if p := edit(t, later, branch.Edit{Key: "B", Value: []byte("8")}, nil); len(p.Impact.Steps) != 1 {
 		t.Fatal(p.ChangeSet)
+	}
+}
+
+type interruptedForkStore struct {
+	branch.Store
+	writes int
+	fail   error
+}
+
+func (s *interruptedForkStore) PutVersionedIf(k string, seq uint64, raw []byte, at int64, source string, version uint32) (uint64, bool, error) {
+	if strings.HasPrefix(k, "kf:branch:v1:head:") {
+		s.writes++
+		if s.writes == 2 {
+			return 0, false, s.fail
+		}
+	}
+	return s.Store.PutVersionedIf(k, seq, raw, at, source, version)
+}
+
+func TestPublishForksRetry(t *testing.T) {
+	f := setup(t)
+	store := &interruptedForkStore{Store: f.db, fail: errors.New("interrupted")}
+	root, err := branch.Open(ctx, store, "main", f.rules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := []branch.ForkPlan{
+		{Name: "left", Plan: edit(t, root, branch.Edit{Key: "a", Value: []byte("yes")}, nil)},
+		{Name: "right", Plan: edit(t, root, branch.Edit{Key: "b", Value: []byte("yes")}, nil)},
+	}
+	got, err := root.PublishForks(ctx, plans, false)
+	if !errors.Is(err, store.fail) || len(got) != 1 {
+		t.Fatal(err, got)
+	}
+	if value, ok := got[0].Get("a"); !ok || string(value) != "yes" {
+		t.Fatal("empty fork")
+	}
+	if _, err := branch.Open(ctx, store, "right", f.rules...); !errors.Is(err, branch.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if _, err := root.PublishForks(ctx, plans, false); !errors.Is(err, branch.ErrStale) {
+		t.Fatal(err)
+	}
+	recovered, err := root.PublishForks(ctx, plans, true)
+	if err != nil || len(recovered) != 2 || recovered[0].ID() != got[0].ID() || store.writes != 3 {
+		t.Fatal(err, store.writes)
+	}
+	again, err := root.PublishForks(ctx, plans, true)
+	if err != nil || store.writes != 3 {
+		t.Fatal(err, store.writes)
+	}
+	for i, b := range again {
+		reloaded, err := branch.Open(ctx, store, plans[i].Name, f.rules...)
+		if err != nil || reloaded.ID() != b.ID() || !slices.Equal(b.Parents(), []string{root.ID()}) {
+			t.Fatal("wrong ancestry", err)
+		}
+	}
+	advanced := set(t, again[1], "extra", "user")
+	plans[0].Name = "unused"
+	if heads, err := root.PublishForks(ctx, plans, true); !errors.Is(err, branch.ErrStale) || len(heads) != 0 || store.writes != 4 {
+		t.Fatal(err, store.writes)
+	}
+	check, err := branch.Open(ctx, store, "right", f.rules...)
+	if err != nil || check.ID() != advanced.ID() {
+		t.Fatal("moved user branch", err)
+	}
+	main, err := branch.Open(ctx, store, "main", f.rules...)
+	if err != nil || main.ID() != root.ID() {
+		t.Fatal("moved root", err)
+	}
+}
+
+func TestPublishForksConcurrentRetry(t *testing.T) {
+	f := setup(t)
+	plans := []branch.ForkPlan{
+		{Name: "left", Plan: edit(t, f.root, branch.Edit{Key: "a", Value: []byte("yes")}, nil)},
+		{Name: "right", Plan: edit(t, f.root, branch.Edit{Key: "b", Value: []byte("yes")}, nil)},
+	}
+	type result struct {
+		heads []*branch.Branch
+		err   error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			heads, err := f.root.PublishForks(ctx, plans, true)
+			results <- result{heads, err}
+		}()
+	}
+	close(start)
+	one, two := <-results, <-results
+	if one.err != nil || two.err != nil || len(one.heads) != 2 || len(two.heads) != 2 {
+		t.Fatal(one.err, two.err)
+	}
+	for i, b := range one.heads {
+		if b.ID() != two.heads[i].ID() {
+			t.Fatal("concurrent retry diverged")
+		}
 	}
 }

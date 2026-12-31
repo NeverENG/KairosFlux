@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -52,6 +53,17 @@ func (g *Graph) Get(id, name string) ([]byte, bool) {
 	}
 	return field(g.nodes.at(i).Values, name)
 }
+
+// FieldNames returns a sorted, independent list of published outputs.
+// It does not evaluate rules or consult current source heads.
+func (g *Graph) FieldNames(id string) []string {
+	i, ok := g.order[id]
+	if !ok {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(g.nodes.at(i).Values))
+}
+
 func (g *Graph) Reads(id string) []Read {
 	i, ok := g.order[id]
 	if !ok {
