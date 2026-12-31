@@ -2,9 +2,93 @@
 
 [English](README.md) · [中文文档](docs/zh-CN/README.md)
 
-[超级画像演示](examples/superprofile/) · 哪条变更需要补验？运行 `./scripts/super-profile.sh`，使用本地 Git 历史和模拟检查结果。
+**DB for AI · 让 AI 能追溯判断，也能在数据变化后修正判断。**
 
-[A2A 快速体验](docs/zh-CN/a2a.md) · 通过独立的只读适配器查询因子实验，支持 Agent Card 与同步结构化消息。
+KairosFlux 是一个用 Go 编写的版本化数据库。它把原始记录、从中发现的关系和每次验证的结果一起保存。Agent 可以回到某个时点，查看当时有哪些证据，在同一份快照上分支验证不同解释，再找出哪些新数据推翻了旧判断。
+
+[分支探索指南](docs/branch-exploration.zh-CN.md) · [合并审查](docs/branch-audit.zh-CN.md) · [真实数据回放](docs/reports/2026-12-29-context.md) · [Go 集成测试](workplace/auto_explore_test.go)
+
+## 一条只改文档的提交，推翻了什么？
+
+我们在 [KairosFlux 的一版历史](https://github.com/NeverENG/KairosFlux/tree/7cf30a2)上回放了 200 条非合并提交。数据库按提交 ID 对齐标题文本与文件变更列表，自行选出一个可以验证的假设。
+
+> 如果提交标题包含“证据”，这次提交就会改动 Go 文件。
+
+| 回放阶段 | 数据库看到了什么 |
+| --- | --- |
+| 前 160 条 | 发现集中 10 条符合前提的记录全部支持，留出集中另有 1 条支持。 |
+| 后 40 条 | 找到 1 条新反例。[09eb5b3](https://github.com/NeverENG/KairosFlux/commit/09eb5b33b81435f1d5aed1d96152de5dfc42bbc8) 的标题含“证据”，却只改了 3 个 README。 |
+
+这条反例足以推翻“每次都改 Go 文件”。两个特征仍可能相关。若文件列表缺失，内核会标记为未知，不能据此推翻判断。
+
+## 用自己的 Git 历史试跑
+
+需要 Go 1.26.1+ 和 Git。在仓库根目录运行，测试会读取本地历史，在临时数据库中分批回放。
+
+```sh
+KF_AUTO_REPO="$PWD" KF_AUTO_LIMIT=200 go test -count=1 -v ./workplace -run '^TestAutoExploreGit$'
+```
+
+把 `KF_AUTO_REPO` 换成另一个本地仓库的路径即可换数据。查看 `verification` 中的发现集和留出集计数，再看 `new exceptions` 后的提交 ID。当前分支的历史会影响选题和结果。数据不足时可能选不出一对竞争假设。
+
+## Agent 可以向数据库问什么？
+
+| 问题 | Go 内核入口 |
+| --- | --- |
+| 哪些变化值得重查？ | [ObserveCatalog](workplace/observe.go) 订阅目录变化。[依赖图](dependency/graph.go)跟踪规则实际读取的字段。 |
+| 数据里还有哪些未声明的关系？ | [ContextSchema](semantic/context_schema.go) 描述文本与 JSON 特征。[InspectDiscovery](semantic/auto_explore.go) 在配置范围内筛选候选关系，留出样本单独验证。 |
+| 两种解释在哪些记录上分歧？ | [StartExploration](semantic/auto_explore.go) 在同一证据快照上创建竞争分支。[PreviewExperimentMerge](semantic/experiment_audit.go) 在合入前展示冲突。 |
+| 新证据改变了哪些判断？ | [FollowExploration](semantic/study_checkpoint.go) 按调用方提供的快照顺序复验。[RefreshPageHistory](semantic/experiment_refresh.go) 沿同一假设链追踪每批补证请求的结果。 |
+
+应用提供数据源、对齐方式和探索预算，决定是否采纳结论或执行待办。内核负责保存证据、验证候选关系和返回补证请求。关联不代表因果。以上探索接口通过嵌入式 Go API 使用，Kair 和 Python 客户端只覆盖其中部分基础操作。
+
+## 存储与接入
+
+默认单机运行，使用 WAL 和 LSM，支持重启恢复、压缩和范围扫描，也可选用 Raft 和分片。业务 `SCAN` 单次最多返回 10,000 条，只查本地分片。
+
+- `PUT_VERSIONED` 追加不可变版本，`GET_AS_OF` 按写入时间回读。普通 `PUT` 会覆盖同名键。
+- `LIST_VERSIONS`、`LIST_WRITES` 和 `REPLAY_FINGERPRINT` 用于审计和回放核对。
+- [超级画像示例](examples/superprofile/)将本地 Git 历史与模拟 CI 结果对齐，演示上层如何生成和撤回补验待办。[A2A 适配器](docs/zh-CN/a2a.md)提供只读查询。
+
+### 启动服务并验证版本读写
+
+在一个终端从服务端目录启动。仓库现有 `config/config.json` 使用相对数据路径，因此**工作目录会影响 WAL/SSTable 存放位置**；生产使用前请核对实际路径。
+
+```sh
+cd cmd/kairosflux-server
+go run .
+```
+
+在另一个终端回到仓库根目录运行。
+
+```sh
+go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 put-versioned research:demo '{"idea":"v1"}' researcher
+go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 put-versioned research:demo '{"idea":"v2"}' researcher
+go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 list-versions research:demo
+go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 fingerprint research:
+```
+
+`list-versions` 输出每版的 `write_nanos`；取其中一个纳秒时间戳作为 `get-as-of research:demo <as_of_nanos>` 的参数，可以检查该时点的可见版本。`research:demo` 只是演示键，**不是**已发布的研究过程 schema。若只想验证无网络的 Go API：
+
+```sh
+go run ./cmd/kairosflux-sample-embedded -data-dir /tmp/kairosflux-demo
+```
+
+## 文档、历史 RFC 与验证
+
+- [双语文档索引](docs/zh-CN/README.md)与[模块地图](docs/zh-CN/modules.md)：[定位](docs/zh-CN/overview.md)、[架构](docs/zh-CN/architecture.md)、[数据模型](docs/zh-CN/data-model.md)、[运行与备份](docs/zh-CN/operations.md)、[协议入口](docs/zh-CN/protocol.md)。
+- [历史 RFC 索引](docs/rfc/README.md)：保留 Kair v2、bannet 重构、时态内核 M0 与键空间分区的设计背景；**历史方案不是当前实现声明**。
+- `contracts/` 是机器可读数据契约；`docs/kair/vectors*.json` 是 Go/Python 协议测试向量，不是说明文档。
+
+```sh
+go test ./...
+python3 -m unittest discover -s client/python -p 'test_*.py'
+```
+
+完整运维注意事项见[运行、备份与验证](docs/zh-CN/operations.md)。
+
+<details>
+<summary>内核设计与性能报告</summary>
 
 [通用内核设计 KFP 003](docs/proposals/003-evidence-and-profiles.md) · 事件、关系、画像与证据如何在版本化 LSM 上协作。
 
@@ -26,39 +110,8 @@
 
 [语义索引 KFP 012](docs/proposals/012-semantic-index.md) · 写入时维护行签名，按位列跳过无关块，核对版本指针并复用未变表前缀。
 
-**KairosFlux 是 QuantScore 研究员 Agent 与 QuantBrew 量化内核的时序数据和研究记忆层。** 它在本地持久化行情、版本化研究记录与回测证据，让研究过程可以按时点回看、按来源核对，而不是只存在 Agent 的聊天上下文里。默认形态是单机 Go 数据库（WAL + LSM）；分布式路径可选。
-
-| 系统 | 边界 |
+| 主题 | 说明 |
 | --- | --- |
-| **QuantScore · Python** | 分析行情、推荐股票、研究因子及配比；决定何时发起研究 |
-| **QuantBrew · Rust** | 持股策略、量化回测与持仓相关计算 |
-| **KairosFlux · Go** | 保存和查询行情、提议、研究状态、结果及证据；不替前两者调度任务或决定交易 |
-
-> **现状与方向分开看：** 仓库已有版本化时点读、审计和 Go `Context`/`Proposal` API；并不表示完整的 Python Agent 工具接口、研究过程/Handoff 统一 schema、或按单股 N 天的专用查询已经实现。Job 调度/执行已移除；内置后台投递也已移除。
-
-## 为什么要保存研究过程
-
-一个推荐必须能回答：“当时系统知道哪些行情？Agent 提出什么假设？Rust 用哪个实验结果验证？后来为什么采纳或否决？” KairosFlux 的版本化路径支持：
-
-- `PUT_VERSIONED` 给逻辑键追加不可变版本；与普通 `PUT` 覆盖字面量键的语义不同。
-- `GET_AS_OF(key, t)` 按**写入时刻**读取 `t` 时已知的版本，避免用未来才入库的修正数据解释历史决策。交易日期和写入日期并不是同一种时间。
-- `LIST_VERSIONS`、`LIST_WRITES` 和 `REPLAY_FINGERPRINT` 提供版本历史、写入来源审计与确定性重放核对。
-- Go `Engine.BuildContext` 组装研究上下文，`Engine.SubmitProposal` 写入可追溯的 Agent 提议。当前 Python 客户端偏向行情摄入，不能把 Go API 直接当成已存在的 Python 工具方法。
-
-研究进度和失败证据值得存储；何时启动 Agent、执行回测、重试、放行实盘则由 Python/Rust 外部程序负责。[时间语义与数据边界](docs/zh-CN/data-model.md)有更准确的说明。
-
-## 已实现的组成
-
-```text
-QuantScore（Python）─┐
-                   ├─行情 / 提议 / 回测证据 / 研究状态─▶ Kair 网络入口 ─▶ WAL + MemTable + SSTable
-QuantBrew（Rust）───┘                                      │
-                              Go 嵌入式 Engine ────────────┘
-```
-
-| 能力 | 当前范围 |
-| --- | --- |
-| 持久化存储 | 单机 WAL、LSM（MemTable、SSTable、压缩、范围扫描），重启后恢复；可选 Raft/分片路径 |
 | [单并发尾延迟与混合压测](docs/reports/2026-12-28-mixed-execution.md) | 千万词项六轮配对，分别测量单并发、持续写入和后台合并期间的调查 P99。 |
 | [调查路径规划与共享求证](docs/proposals/023-shared-investigation.md) | 在固定授权范围内复用已验证的证据，独立判断每个问题。[A2A 与千万词项对照](docs/reports/2026-12-28-shared-investigation.md) · [低复用与冷启动六轮实测](docs/reports/2026-12-28-adaptive-execution.md) |
 | [语义缓冲池与自适应批读](docs/proposals/022-semantic-buffer-pool.md) | 同一代批读，跨代共享未变化统计页。[千万词项并发对照](docs/reports/2026-12-28-semantic-buffer.md) |
@@ -71,67 +124,5 @@ QuantBrew（Rust）───┘                                      │
 | [绑定索引与动态画像订阅](docs/proposals/015-cognitive-index.md) | 新会员自动入订、未知订单逐版追赶、身份改绑局部复核与百万订阅实测 |
 | [语义订阅与身份重新调查](docs/proposals/014-semantic-subscriptions.md) | 按语义条件发现新键与退出项，身份来源修订后重新验证归属并通知 Agent |
 | [持续认知与画像撤回](docs/proposals/013-continuous-evolution.md) | 单机版本写入驱动证据追赶、画像增量修订与 A2A 主动通知，支持离线补收 |
-| 数据入口 | Kair v1 基础 KV/SCAN、v2 版本化读写和审计 |
-| 契约 | 服务端启动加载 `contracts/*.schema.json` 并校验已注册类型；Go 嵌入式 `Engine` 不自动加载这些文件 |
-| AI 数据平面 | Go 嵌入式 `BuildContext`（数据集、测过因子、策略状态、风控红线、任务进度、待裁决提议、历史裁决）、`SubmitProposal` 与引擎侧 `AdjudicateProposal`；不是完整的网络侧 Agent 工具集 |
-| 任务进度 | 版本化任务状态：租约 claim、断点 checkpoint/续跑、结构化错误；执行体留在数据库之外（`TASK_*` opcode、Go `Engine`、Python 客户端） |
 
-**明确边界：** 行情示例使用 `quote:<日期>:<代码>` 的普通 PUT；单股过去 N 天的记录在键空间不连续。当前业务 `SCAN` 最多返回 10,000 条，且跨分片扫描不会自动汇总。股票优先布局、完整的序列查询与旧数据离线迁移仍在设计/验证阶段；这里不把目标当作已交付特性。[架构与现状](docs/zh-CN/architecture.md)列出更多实现边界。
-
-## 快速开始
-
-需要 **Go 1.26.1+**。先在仓库根目录构建：
-
-```sh
-go build ./...
-```
-
-在一个终端从服务端目录启动。仓库现有 `config/config.json` 使用相对数据路径，因此**工作目录会影响 WAL/SSTable 存放位置**；生产使用前请核对实际路径。
-
-```sh
-cd cmd/kairosflux-server
-go run .
-```
-
-另一个终端从仓库根目录写入并读回一条示例日线快照（配置文件监听 `127.0.0.1:8080`）：
-
-```sh
-python3 client/python/examples/write_quote.py --addr 127.0.0.1:8080 \
-  --code 600000 --date 2026-08-17 \
-  --open 10 --high 11 --low 9 --close 10.5 --volume 1000000
-```
-
-此示例通过 Python `BanDBClient` 的历史类名调用 Kair v1 普通 PUT，不是 Agent Proposal 或不可变行情版本写入。用 CLI 演示**另一条**版本化路径：
-
-```sh
-go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 put-versioned research:demo '{"idea":"v1"}' researcher
-go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 put-versioned research:demo '{"idea":"v2"}' researcher
-go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 list-versions research:demo
-go run ./cmd/kairosflux-cli -addr 127.0.0.1:8080 fingerprint research:
-```
-
-`list-versions` 输出每版的 `write_nanos`；取其中一个纳秒时间戳作为 `get-as-of research:demo <as_of_nanos>` 的参数，可以检查该时点的可见版本。`research:demo` 只是演示键，**不是**已发布的研究过程 schema。若只想验证无网络的 Go API：
-
-```sh
-go run ./cmd/kairosflux-sample-embedded -data-dir /tmp/kairosflux-demo
-```
-
-## 当前约束与后续工作
-
-1. **单股时间序列读取**：先测真实 N 天查询的完整性和扫描成本，再定义股票优先布局；旧数据将在停写、备份、转换、核验后切换，不先上双写或重做 LSM。
-2. **职责瘦身**：Job 调度/执行、内置文件/ClickHouse 投递及投递游标触发的 SSTable 回收已移除；升级不能恢复以前已经回收的数据。
-3. **分布式**：保留可选能力，但当前范围扫描只查本地，不能宣称已支持跨分片单股序列查询。
-4. **Agent 接入**：Go 的 Context/Proposal 已有实现；Python 研究员使用的直接工具层与完整研究/Handoff 契约仍需沿实际链路核对。
-
-## 文档、历史 RFC 与验证
-
-- [双语文档索引](docs/zh-CN/README.md)与[模块地图](docs/zh-CN/modules.md)：[定位](docs/zh-CN/overview.md)、[架构](docs/zh-CN/architecture.md)、[数据模型](docs/zh-CN/data-model.md)、[运行与备份](docs/zh-CN/operations.md)、[协议入口](docs/zh-CN/protocol.md)。
-- [历史 RFC 索引](docs/rfc/README.md)：保留 Kair v2、bannet 重构、时态内核 M0 与键空间分区的设计背景；**历史方案不是当前实现声明**。
-- `contracts/` 是机器可读数据契约；`docs/kair/vectors*.json` 是 Go/Python 协议测试向量，不是说明文档。
-
-```sh
-go test ./...
-python3 -m unittest discover -s client/python -p 'test_*.py'
-```
-
-完整运维注意事项见[运行、备份与验证](docs/zh-CN/operations.md)。
+</details>
