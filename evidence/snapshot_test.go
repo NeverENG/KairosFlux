@@ -85,6 +85,46 @@ func TestOfflineCut(t *testing.T) {
 	if err != nil || !d.PositionChanged || !d.CoverageChanged || len(d.Changes) != 2 || d.Changes[0].After.Seq != 2 || d.Changes[1].After != (Ref{}) {
 		t.Fatal(d, err)
 	}
+	calls := 0
+	match := func(c Change) bool {
+		if c != d.Changes[calls] {
+			t.Fatal(c)
+		}
+		calls++
+		return c.After.Seq == 0
+	}
+	if found, err := old.AnyChange(ctx, next, match); err != nil || !found || calls != 2 {
+		t.Fatal(found, calls, err)
+	}
+	if found, err := old.AnyChange(stop, next, match); found || !errors.Is(err, context.Canceled) {
+		t.Fatal(found, err)
+	}
+	if found, err := old.AnyChange(ctx, next, nil); found || !errors.Is(err, ErrInvalid) {
+		t.Fatal(found, err)
+	}
+	meta := b
+	meta.Complete = true
+	meta.Position = "3"
+	if found, err := next.AnyChange(ctx, capture(a, meta), func(Change) bool { return true }); found || err != nil {
+		t.Fatal(found, err)
+	}
+	calls = 0
+	first := func(Change) bool { calls++; return true }
+	if found, err := old.AnyChange(ctx, next, first); err != nil || !found || calls != 1 {
+		t.Fatal(found, calls, err)
+	}
+	// A match on source a must never hide a conflicting version on b.
+	conflict := source("b", "different")
+	defer conflict.Reader.(*kf.Engine).Close()
+	calls = 0
+	if found, err := old.AnyChange(ctx, capture(a, conflict), first); found || !errors.Is(err, ErrEvidence) || calls != 1 {
+		t.Fatal(found, calls, err)
+	}
+	during, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	if found, err := old.AnyChange(during, next, func(Change) bool { interrupt(); return true }); found || !errors.Is(err, context.Canceled) {
+		t.Fatal(found, err)
+	}
 	for _, db := range []*kf.Engine{a.Reader.(*kf.Engine), b.Reader.(*kf.Engine), archive} {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)

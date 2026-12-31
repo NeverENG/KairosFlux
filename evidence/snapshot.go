@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"unicode/utf8"
 
@@ -98,6 +99,23 @@ func (v SourceView) Keys() []string {
 	}
 	return keys
 }
+
+// KeysAfter iterates the frozen key order without copying the population.
+// An empty cursor starts at the first key.
+func (v SourceView) KeysAfter(after string) iter.Seq[string] {
+	i, found := slices.BinarySearchFunc(v.cut.Refs, after, func(p Ref, k string) int { return cmp.Compare(p.Key, k) })
+	if found {
+		i++
+	}
+	return func(yield func(string) bool) {
+		for _, pin := range v.cut.Refs[i:] {
+			if !yield(pin.Key) {
+				return
+			}
+		}
+	}
+}
+
 func (v SourceView) Lookup(key string) (Ref, bool) {
 	i, ok := slices.BinarySearchFunc(v.cut.Refs, key, func(p Ref, k string) int { return cmp.Compare(p.Key, k) })
 	if !ok {
@@ -270,6 +288,25 @@ func capture(ctx context.Context, a Archive, scope Scope, base *Snapshot, source
 
 // Open validates the canonical manifest and every referenced block before use.
 func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
+	return openSnapshot(ctx, a, id, nil)
+}
+
+// OpenSequence returns a serial opener for one traversal of an immutable
+// archive. It verifies every manifest and reuses only verified blocks from
+// the immediately preceding successful open, addressed by payload hash.
+// Start a fresh sequence for a new query. Use Open for an archive audit.
+func OpenSequence(a Reader) func(context.Context, string) (*Snapshot, error) {
+	var prior *Snapshot
+	return func(ctx context.Context, id string) (*Snapshot, error) {
+		s, err := openSnapshot(ctx, a, id, prior)
+		if err == nil {
+			prior = s
+		}
+		return s, err
+	}
+}
+
+func openSnapshot(ctx context.Context, a Reader, id string, prior *Snapshot) (*Snapshot, error) {
 	if a == nil || !digest(id) {
 		return nil, ErrInvalid
 	}
@@ -297,6 +334,12 @@ func Open(ctx context.Context, a Reader, id string) (*Snapshot, error) {
 			}
 			if _, ok := s.blocks[r.PayloadHash]; ok {
 				continue
+			}
+			if prior != nil {
+				if data, ok := prior.blocks[r.PayloadHash]; ok {
+					s.blocks[r.PayloadHash] = data
+					continue
+				}
 			}
 			data, err := immutable.Read(a, block+r.PayloadHash, 1, r.PayloadHash)
 			if err != nil {
