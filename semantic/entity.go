@@ -150,6 +150,10 @@ func flatObject(body []byte, fields map[string]Scalar) error {
 }
 
 func walk(d *json.Decoder, path string, fields map[string]Scalar, depth int) error {
+	return walkFields(d, path, fields, depth, false, nil)
+}
+
+func walkFields(d *json.Decoder, path string, fields map[string]Scalar, depth int, keepBool bool, lists *arraySelection) error {
 	if depth > 64 {
 		return belief.ErrInvalid
 	}
@@ -161,10 +165,21 @@ func walk(d *json.Decoder, path string, fields map[string]Scalar, depth int) err
 	case json.Delim:
 		if v == '[' {
 			fields[path] = Scalar{Kind: "array"}
+			list := lists.collect(path)
 			for d.More() {
 				var raw json.RawMessage
 				if err := d.Decode(&raw); err != nil {
 					return err
+				}
+				if list != nil {
+					if err := list.add(raw, lists.all, depth+1); err != nil {
+						return err
+					}
+				}
+			}
+			if list != nil {
+				for _, col := range list.columns {
+					col.unknown = len(col.items) != list.rows
 				}
 			}
 		} else {
@@ -178,7 +193,7 @@ func walk(d *json.Decoder, path string, fields map[string]Scalar, depth int) err
 				if _, found := fields[child]; found {
 					return belief.ErrInvalid
 				}
-				if err := walk(d, child, fields, depth+1); err != nil {
+				if err := walkFields(d, child, fields, depth+1, keepBool, lists); err != nil {
 					return err
 				}
 			}
@@ -191,6 +206,9 @@ func walk(d *json.Decoder, path string, fields map[string]Scalar, depth int) err
 		fields[path] = Scalar{"number", string(v)}
 	case bool:
 		fields[path] = Scalar{Kind: "boolean"}
+		if keepBool {
+			fields[path] = Scalar{"boolean", strconv.FormatBool(v)}
+		}
 	case nil:
 		fields[path] = Scalar{Kind: "null"}
 	}
