@@ -1,0 +1,132 @@
+{
+  "message": {
+    "raft": {
+      "pattern": "(?i)raft"
+    },
+    "wal": {
+      "pattern": "(?i)wal"
+    },
+    "sstable": {
+      "pattern": "(?i)sstable"
+    },
+    "memtable": {
+      "pattern": "(?i)memtable"
+    },
+    "存储": {
+      "pattern": "(?i)存储"
+    },
+    "协议": {
+      "pattern": "(?i)协议"
+    },
+    "网络": {
+      "pattern": "(?i)网络"
+    },
+    "agent": {
+      "pattern": "(?i)agent"
+    },
+    "证据": {
+      "pattern": "(?i)证据"
+    },
+    "索引": {
+      "pattern": "(?i)索引"
+    },
+    "测试": {
+      "pattern": "(?i)测试"
+    },
+    "test": {
+      "pattern": "(?i)test"
+    },
+    "client": {
+      "pattern": "(?i)client"
+    },
+    "修复": {
+      "pattern": "(?i)修复"
+    },
+    "配置": {
+      "pattern": "(?i)配置"
+    },
+    "版本": {
+      "pattern": "(?i)版本"
+    },
+    "语义": {
+      "pattern": "(?i)语义"
+    },
+    "快照": {
+      "pattern": "(?i)快照"
+    },
+    "审计": {
+      "pattern": "(?i)审计"
+    },
+    "持久化": {
+      "pattern": "(?i)持久化"
+    },
+    "回放": {
+      "pattern": "(?i)回放"
+    },
+    "压缩": {
+      "pattern": "(?i)压缩"
+    },
+    "压实": {
+      "pattern": "(?i)压实"
+    },
+    "文档": {
+      "pattern": "(?i)文档"
+    },
+    "服务端": {
+      "pattern": "(?i)服务端"
+    },
+    "写入": {
+      "pattern": "(?i)写入"
+    },
+    "schema": {
+      "pattern": "(?i)schema"
+    }
+  },
+  "diff": {
+    "Go": {
+      "path": "/changes/files",
+      "pattern": "\\.go$",
+      "any": true
+    },
+    "test": {
+      "path": "/changes/files",
+      "pattern": "_test\\.go$",
+      "any": true
+    },
+    "docs": {
+      "path": "/changes/files",
+      "pattern": "^docs/",
+      "any": true
+    },
+    "storage": {
+      "path": "/changes/files",
+      "pattern": "^storage/",
+      "any": true
+    },
+    "raft": {
+      "path": "/changes/files",
+      "pattern": "^raft/",
+      "any": true
+    },
+    "service": {
+      "path": "/changes/files",
+      "pattern": "^service/",
+      "any": true
+    },
+    "protocol": {
+      "path": "/changes/files",
+      "pattern": "^proto/",
+      "any": true
+    },
+    "network": {
+      "path": "/changes/files",
+      "pattern": "^kairnet/",
+      "any": true
+    },
+    "client": {
+      "path": "/changes/files",
+      "pattern": "^client/",
+      "any": true
+    }
+  }
+}

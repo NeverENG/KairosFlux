@@ -1,0 +1,61 @@
+{
+  "message": {
+    "reminder": {
+      "pattern": "(?i)reminder"
+    },
+    "collaboration": {
+      "pattern": "(?i)collaboration"
+    },
+    "workspace": {
+      "pattern": "(?i)workspace"
+    },
+    "preview": {
+      "pattern": "(?i)preview"
+    },
+    "journal": {
+      "pattern": "(?i)journal"
+    },
+    "assistant": {
+      "pattern": "(?i)assistant"
+    },
+    "palette": {
+      "pattern": "(?i)palette"
+    },
+    "mark": {
+      "pattern": "(?i)mark"
+    },
+    "time": {
+      "pattern": "(?i)time"
+    },
+    "local": {
+      "pattern": "(?i)local"
+    }
+  },
+  "diff": {
+    "Swift": {
+      "path": "/changes/files",
+      "pattern": "\\.swift$",
+      "any": true
+    },
+    "tests": {
+      "path": "/changes/files",
+      "pattern": "^Tests/",
+      "any": true
+    },
+    "preview": {
+      "path": "/changes/files",
+      "pattern": "^Previews/",
+      "any": true
+    },
+    "source": {
+      "path": "/changes/files",
+      "pattern": "^Sources/",
+      "any": true
+    },
+    "docs": {
+      "path": "/changes/files",
+      "pattern": "^README\\.md$",
+      "any": true
+    }
+  }
+}
